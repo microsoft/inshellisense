@@ -137,21 +137,13 @@ const getMatchRelevance = (name: string, partialCmd: string): number => {
   return 0;
 };
 
-// Whether any of a suggestion's names is exactly the text typed so far. Case-sensitive, since options
-// (-l vs -L) and git refs differ by case. Tokens containing a path separator are treated as paths and
-// reduced to their basename (partialCmd). File and folder suggestions are named by their basename, so
-// they compare against it; every other suggestion (e.g. the git branch feat/foo) is named in full and
-// compares against the full token, so typing feat/foo does not match an unrelated branch named foo.
 const isExactMatch = (suggestion: Suggestion, partialCmd: string, token: string | undefined): boolean => {
   const typed = getPathy(suggestion.type) ? partialCmd : token ?? partialCmd;
   return suggestion.allNames.some((name) => name === typed);
 };
 
-// Sorts exact matches first, then by priority. Typing a suggestion's full name is the clearest signal of
-// intent, so it beats spec priorities, which only hint at what to show while input is still partial
-// (e.g. git ranks the current branch at 100 over other branches at 75, which otherwise kept the current
-// branch above a fully typed branch name). Within a priority band file and folder suggestions are further
-// ranked by match quality, shorter names and alphabetically. Paths only swap places with other paths, so
+// Sorts exact matches first, then by priority, then ranks file and folder suggestions within a priority band
+// by match quality, shorter names and alphabetically. Paths only swap places with other paths, so
 // subcommands, options and spec-authored suggestions keep their source order.
 const sortSuggestions = (suggestions: Suggestion[], partialCmd: string | undefined, token: string | undefined): Suggestion[] => {
   if (!partialCmd) return suggestions.sort((a, b) => b.priority - a.priority);
@@ -220,7 +212,7 @@ function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string
         .map((s) => {
           if (s.name == null) return;
           if (s.name instanceof Array) {
-            const matchedName = s.name.find((n) => n.toLowerCase().startsWith(normalizedPartialCmd));
+            const matchedName = s.name.find((n) => n === partialCmd) ?? s.name.find((n) => n.toLowerCase().startsWith(normalizedPartialCmd));
             return matchedName != null
               ? {
                   name: matchedName,
