@@ -259,22 +259,24 @@ export class SuggestionManager {
     const { name, shift, ctrl, meta } = keyPress;
     const arrow = name === "up" || name === "down";
     const { bindings, suggestionBoundaryAction } = getConfig();
+    const previous = matchesBinding(keyPress, bindings.previousSuggestion);
+    const next = matchesBinding(keyPress, bindings.nextSuggestion);
     if (name == "return") {
       this.#term.clearCommand(); // clear the current command on enter
     }
 
     // Keep suggestions hidden during command navigation.
     if (this.#hideSuggestions) {
-      this.#hideSuggestions = arrow;
+      this.#hideSuggestions = arrow || (suggestionBoundaryAction === "exit" && (previous || next));
     }
 
     if (!allowBindings || !this.#suggestBlob) {
-      if (suggestionBoundaryAction === "exit" && arrow && !shift && !ctrl && !meta && !this.#hideSuggestions) {
+      const historyNavigation = (arrow && !shift && !ctrl && !meta) || previous || next;
+      if (suggestionBoundaryAction === "exit" && historyNavigation) {
         this._startHistoryNavigation();
       }
       return "forward";
     }
-    const previous = matchesBinding(keyPress, bindings.previousSuggestion);
 
     if (matchesBinding(keyPress, bindings.dismissSuggestions)) {
       this.#suggestBlob = undefined;

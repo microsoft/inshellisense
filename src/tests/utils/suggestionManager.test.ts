@@ -24,12 +24,14 @@ const blob = (name: string): SuggestionBlob => ({
 describe("suggestion boundary actions", () => {
   const config = getConfig();
   const originalAction = config.suggestionBoundaryAction;
+  const originalBindings = { ...config.bindings };
   const arrow = (name: "up" | "down") => ({ name, sequence: name === "up" ? "\x1b[A" : "\x1b[B", shift: false, ctrl: false });
   const tab = { name: "tab", sequence: "\t", shift: false, ctrl: false };
   const suggestions = { suggestions: [...blob("checkout").suggestions, ...blob("cherry-pick").suggestions] };
 
   afterEach(() => {
     config.suggestionBoundaryAction = originalAction;
+    Object.assign(config.bindings, originalBindings);
   });
 
   const createManager = (result: SuggestionBlob | undefined) => {
@@ -99,6 +101,41 @@ describe("suggestion boundary actions", () => {
     expect(manager.update({ name: "h", sequence: "h", shift: false, ctrl: false }, false)).toBe("forward");
     await expect(manager.exec()).resolves.toBe(true);
     expect(manager.render("below", 0)).not.toEqual([]);
+    expect(requests).toEqual(["git ch", "git ch"]);
+  });
+
+  test("keeps forwarding a custom navigation binding while history is active", async () => {
+    config.suggestionBoundaryAction = "exit";
+    config.bindings.nextSuggestion = { key: "n", control: true };
+    const { manager, command, requests } = createManager(suggestions);
+    const next = { name: "n", sequence: "\x0e", shift: false, ctrl: true };
+
+    await manager.exec();
+    expect(manager.update(next)).toBe("redraw");
+    expect(manager.update(next)).toBe("dismissAndForward");
+
+    command.commandText = "git cha";
+    await expect(manager.exec()).resolves.toBe(false);
+    expect(manager.update(next, false)).toBe("forward");
+    await expect(manager.exec()).resolves.toBe(false);
+    expect(requests).toEqual(["git ch"]);
+  });
+
+  test("invalidates the command cache when history starts after dismissing suggestions", async () => {
+    config.suggestionBoundaryAction = "exit";
+    const { manager, command, requests } = createManager(suggestions);
+    const escape = { name: "escape", sequence: "\x1b", shift: false, ctrl: false };
+    const backspace = { name: "backspace", sequence: "\x7f", shift: false, ctrl: false };
+
+    await manager.exec();
+    expect(manager.update(escape)).toBe("redraw");
+    expect(manager.update(arrow("up"), false)).toBe("forward");
+
+    command.commandText = "git cha";
+    await expect(manager.exec()).resolves.toBe(false);
+    manager.update(backspace, false);
+    command.commandText = "git ch";
+    await expect(manager.exec()).resolves.toBe(true);
     expect(requests).toEqual(["git ch", "git ch"]);
   });
 
