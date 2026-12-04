@@ -51,7 +51,7 @@ export class SuggestionManager {
   #activeSuggestionIdx: number;
   #suggestBlob?: SuggestionBlob;
   #shell: Shell;
-  #hideSuggestions: boolean = false;
+  #hiddenBy?: "dismiss" | "history";
   #abortController?: AbortController;
   #runtime?: Promise<SuggestionRuntime>;
   #requestVersion = 0;
@@ -85,7 +85,7 @@ export class SuggestionManager {
     this.#commandKey = "";
     this.#suggestBlob = undefined;
     this.#activeSuggestionIdx = 0;
-    this.#hideSuggestions = false;
+    this.#hiddenBy = undefined;
     if (commandCleared) {
       try {
         const runtime = await this._getRuntime();
@@ -99,7 +99,7 @@ export class SuggestionManager {
   private async _loadSuggestions(): Promise<boolean> {
     const commandState = this.#term.getCommandState();
     const commandText = commandState.commandText;
-    const shouldSuggest = !!commandText && !this.#hideSuggestions && !commandState.hasOutput;
+    const shouldSuggest = !!commandText && !this.#hiddenBy && !commandState.hasOutput;
     const commandKey = shouldSuggest ? `${this.#term.cwd}\u0000${getCommandCacheKey(commandText, this.#shell)}` : "";
     if (shouldSuggest && commandKey === this.#commandKey) {
       return false;
@@ -252,7 +252,7 @@ export class SuggestionManager {
     this.invalidate();
     this.#suggestBlob = undefined;
     this.#activeSuggestionIdx = 0;
-    this.#hideSuggestions = true;
+    this.#hiddenBy = "history";
   }
 
   update(keyPress: KeyPress, allowBindings = true): KeyPressAction {
@@ -265,14 +265,11 @@ export class SuggestionManager {
       this.#term.clearCommand(); // clear the current command on enter
     }
 
-    // Keep suggestions hidden during command navigation.
-    if (this.#hideSuggestions) {
-      this.#hideSuggestions = arrow || (suggestionBoundaryAction === "exit" && (previous || next));
-    }
+    const continuingHistory = this.#hiddenBy === "history" && (previous || next);
+    if (!arrow && !continuingHistory) this.#hiddenBy = undefined;
 
     if (!allowBindings || !this.#suggestBlob) {
-      const historyNavigation = (arrow && !shift && !ctrl && !meta) || previous || next;
-      if (suggestionBoundaryAction === "exit" && historyNavigation) {
+      if (suggestionBoundaryAction === "exit" && arrow && !shift && !ctrl && !meta && this.#hiddenBy !== "history") {
         this._startHistoryNavigation();
       }
       return "forward";
@@ -280,8 +277,8 @@ export class SuggestionManager {
 
     if (matchesBinding(keyPress, bindings.dismissSuggestions)) {
       this.#suggestBlob = undefined;
-      this.#hideSuggestions = true;
-    } else if (previous || matchesBinding(keyPress, bindings.nextSuggestion)) {
+      this.#hiddenBy = "dismiss";
+    } else if (previous || next) {
       let nextIndex = this.#activeSuggestionIdx + (previous ? -1 : 1);
       const lastIndex = this.#suggestBlob.suggestions.length - 1;
       if (nextIndex < 0 || nextIndex > lastIndex) {

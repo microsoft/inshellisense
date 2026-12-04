@@ -121,6 +121,25 @@ describe("suggestion boundary actions", () => {
     expect(requests).toEqual(["git ch"]);
   });
 
+  test.each([
+    { hide: "left", sequence: "\x1b[D", key: "k", edit: "\x0b", result: "git ch" },
+    { hide: "escape", sequence: "\x1b", key: "w", edit: "\x17", result: "git " },
+  ])("lets the shell edit with a custom navigation binding after $hide", async ({ hide, sequence, key, edit, result }) => {
+    config.suggestionBoundaryAction = "exit";
+    config.bindings.previousSuggestion = { key, control: true };
+    const { manager, command, requests } = createManager(suggestions);
+    command.commandText = "git cha";
+    await manager.exec();
+
+    manager.update({ name: hide, sequence, shift: false, ctrl: false });
+    command.cursorTerminated = hide !== "left";
+    expect(manager.update({ name: key, sequence: edit, shift: false, ctrl: true }, false)).toBe("forward");
+    command.commandText = result;
+    command.cursorTerminated = true;
+    await manager.exec();
+    expect(requests).toEqual(["git cha", result]);
+  });
+
   test("invalidates the command cache when history starts after dismissing suggestions", async () => {
     config.suggestionBoundaryAction = "exit";
     const { manager, command, requests } = createManager(suggestions);
