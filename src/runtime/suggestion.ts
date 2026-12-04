@@ -137,8 +137,10 @@ const getMatchRelevance = (name: string, partialCmd: string): number => {
   return 0;
 };
 
+const generatorQueryTerms = new WeakMap<Suggestion, string>();
+
 const isExactMatch = (suggestion: Suggestion, partialCmd: string, token: string | undefined): boolean => {
-  const typed = getPathy(suggestion.type) ? partialCmd : token ?? partialCmd;
+  const typed = generatorQueryTerms.get(suggestion) ?? (getPathy(suggestion.type) ? partialCmd : token ?? partialCmd);
   return suggestion.allNames.some((name) => name === typed);
 };
 
@@ -179,7 +181,7 @@ function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string
         .map((s) => {
           if (s.name == null) return;
           if (s.name instanceof Array) {
-            const matchedName = s.name.find((n) => n.toLowerCase().includes(normalizedPartialCmd));
+            const matchedName = s.name.find((n) => n === partialCmd) ?? s.name.find((n) => n.toLowerCase().includes(normalizedPartialCmd));
             return matchedName != null
               ? {
                   name: matchedName,
@@ -260,17 +262,23 @@ const generatorSuggestions = async (
   signal?.throwIfAborted();
   return (
     await Promise.all(
-      generators.map(async (generator) =>
-        filter<Fig.Suggestion>(
-          (await getGeneratorSuggestions(generator, tokens, activeToken, cwd, debounce, signal)).map((suggestion) => ({
+      generators.map(async (generator) => {
+        const generated = await getGeneratorSuggestions(generator, tokens, activeToken, cwd, debounce, signal);
+        const queryTerm = generator.getQueryTerm == null ? partialCmd : getGeneratorQueryTerm(generator, activeToken);
+        const suggestions = filter<Fig.Suggestion>(
+          generated.map((suggestion) => ({
             ...suggestion,
             priority: suggestion.priority ?? 60,
           })),
           filterStrategy,
-          generator.getQueryTerm == null ? partialCmd : getGeneratorQueryTerm(generator, activeToken),
+          queryTerm,
           undefined,
-        ),
-      ),
+        );
+        if (generator.getQueryTerm != null && queryTerm != null) {
+          suggestions.forEach((suggestion) => generatorQueryTerms.set(suggestion, queryTerm));
+        }
+        return suggestions;
+      }),
     )
   ).flat();
 };
