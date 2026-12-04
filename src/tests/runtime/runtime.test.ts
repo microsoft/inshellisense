@@ -23,6 +23,12 @@ const executeNugetSearch = jest.fn<Fig.ExecuteCommandFunction>().mockResolvedVal
   }),
 });
 
+const executeGitBranch = jest.fn<Fig.ExecuteCommandFunction>().mockResolvedValue({
+  status: 0,
+  stderr: "",
+  stdout: "* feat/search-1234\n  feat/search-\n  fix/search-5678\n",
+});
+
 jest.unstable_mockModule("../../runtime/utils.js", () => ({
   ...utils,
   buildExecuteShellCommand: (timeout: number, signal?: AbortSignal): Fig.ExecuteCommandFunction => {
@@ -33,6 +39,9 @@ jest.unstable_mockModule("../../runtime/utils.js", () => ({
       }
       if (input.command === "curl" && input.args.at(-1)?.startsWith("https://azuresearch-usnc.nuget.org/query?")) {
         return executeNugetSearch(input);
+      }
+      if (input.command === "git" && input.args.includes("branch")) {
+        return executeGitBranch(input);
       }
       return execute(input);
     };
@@ -66,6 +75,9 @@ const testData = [
   { name: "pathWithFileSuggestion", command: "source shell/", maxSuggestions: 1 },
   { name: "pathWithFileFilteredSuggestion", command: "source shell/shellIntegration.", maxSuggestions: 1 },
   { name: "pathPrefixMatchesRankedFirst", command: "cd s" },
+  { name: "exactBranchRanksAboveCurrentBranch", command: "git checkout feat/search-" },
+  { name: "exactOptionMatchIsCaseSensitive", command: "ls -L", maxSuggestions: 3 },
+  { name: "exactAliasMatchRanksFirst", command: "npm i", maxSuggestions: 1 },
 ];
 
 beforeAll(async () => await unpackResources());

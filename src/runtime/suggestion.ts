@@ -137,18 +137,25 @@ const getMatchRelevance = (name: string, partialCmd: string): number => {
   return 0;
 };
 
-// Sorts by priority, then ranks file and folder suggestions within a priority band by match quality,
-// shorter names and alphabetically. Paths only swap places with other paths, so subcommands, options
-// and spec-authored suggestions keep their source order.
-const sortSuggestions = (suggestions: Suggestion[], partialCmd: string | undefined): Suggestion[] => {
-  const sorted = suggestions.sort((a, b) => b.priority - a.priority);
-  if (!partialCmd) return sorted;
+const isExactMatch = (suggestion: Suggestion, partialCmd: string, token: string | undefined): boolean => {
+  const typed = getPathy(suggestion.type) ? partialCmd : token ?? partialCmd;
+  return suggestion.allNames.some((name) => name === typed);
+};
+
+// Sorts exact matches first, then by priority, then ranks file and folder suggestions within a priority band
+// by match quality, shorter names and alphabetically. Paths only swap places with other paths, so
+// subcommands, options and spec-authored suggestions keep their source order.
+const sortSuggestions = (suggestions: Suggestion[], partialCmd: string | undefined, token: string | undefined): Suggestion[] => {
+  if (!partialCmd) return suggestions.sort((a, b) => b.priority - a.priority);
+  const byExactMatchThenPriority = (a: Suggestion, b: Suggestion) =>
+    Number(isExactMatch(b, partialCmd, token)) - Number(isExactMatch(a, partialCmd, token)) || b.priority - a.priority;
+  const sorted = suggestions.sort(byExactMatchThenPriority);
   const pathIndexes = sorted.flatMap((s, i) => (getPathy(s.type) ? [i] : []));
   const rankedPaths = pathIndexes
     .map((i) => sorted[i])
     .sort(
       (a, b) =>
-        b.priority - a.priority ||
+        byExactMatchThenPriority(a, b) ||
         getMatchRelevance(b.name, partialCmd) - getMatchRelevance(a.name, partialCmd) ||
         a.name.length - b.name.length ||
         a.name.localeCompare(b.name),
@@ -205,7 +212,7 @@ function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string
         .map((s) => {
           if (s.name == null) return;
           if (s.name instanceof Array) {
-            const matchedName = s.name.find((n) => n.toLowerCase().startsWith(normalizedPartialCmd));
+            const matchedName = s.name.find((n) => n === partialCmd) ?? s.name.find((n) => n.toLowerCase().startsWith(normalizedPartialCmd));
             return matchedName != null
               ? {
                   name: matchedName,
@@ -398,7 +405,10 @@ export const getSubcommandDrivenRecommendation = async (
       removeEmptySuggestion(
         removeHiddenSuggestions(
           removeHomeDirectorySuggestion(
-            removeAcceptedSuggestions(adjustPathSuggestions(sortSuggestions(suggestions, partialCmd), partialToken, lastToken, shell), acceptedTokens),
+            removeAcceptedSuggestions(
+              adjustPathSuggestions(sortSuggestions(suggestions, partialCmd, partialToken?.token), partialToken, lastToken, shell),
+              acceptedTokens,
+            ),
             allTokens,
           ),
           partialToken,
@@ -445,7 +455,10 @@ export const getArgDrivenRecommendation = async (
       removeEmptySuggestion(
         removeHiddenSuggestions(
           removeHomeDirectorySuggestion(
-            removeAcceptedSuggestions(adjustPathSuggestions(sortSuggestions(suggestions, partialCmd), partialToken, lastToken, shell), acceptedTokens),
+            removeAcceptedSuggestions(
+              adjustPathSuggestions(sortSuggestions(suggestions, partialCmd, partialToken?.token), partialToken, lastToken, shell),
+              acceptedTokens,
+            ),
             allTokens,
           ),
           partialToken,
