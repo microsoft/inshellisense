@@ -18,7 +18,11 @@ const removeResources = (resourcesPath: string) => {
 };
 
 export const render = async () => {
-  if (allResourcesPath !== preferredResourcesPath) fs.rmSync(allResourcesPath, { recursive: true, force: true });
+  if (allResourcesPath !== preferredResourcesPath) {
+    const packs = getResourcePaths(allResourcesPath).specPacks;
+    if (fs.existsSync(packs)) fs.cpSync(packs, getResourcePaths(preferredResourcesPath).specPacks, { recursive: true, force: false });
+    fs.rmSync(allResourcesPath, { recursive: true, force: true });
+  }
   removeResources(preferredResourcesPath);
   process.stdout.write(chalk.green("✓") + " removed old inshellisense resources \n");
 

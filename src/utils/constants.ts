@@ -32,6 +32,7 @@ export const getResourcePaths = (resourcesPath: string) => ({
   native: path.join(resourcesPath, "native"),
   shell: path.join(resourcesPath, "shell"),
   spec: path.join(resourcesPath, "spec"),
+  specPacks: path.join(resourcesPath, "spec-packs"),
   init: path.join(resourcesPath, "init"),
   version: path.join(resourcesPath, "version.txt"),
 });
@@ -49,5 +50,6 @@ export const loggingResourcesPath = resourcePaths.logging;
 export const nativeResourcesPath = resourcePaths.native;
 export const shellResourcesPath = resourcePaths.shell;
 export const specResourcesPath = resourcePaths.spec;
+export const specPacksPath = resourcePaths.specPacks;
 export const initResourcesPath = resourcePaths.init;
 export const versionResourcePath = resourcePaths.version;

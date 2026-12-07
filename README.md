@@ -193,9 +193,9 @@ You can use square (the default) or rounded corners for suggestion and descripti
 boxBorderStyle = "rounded"
 ```
 
-## Unsupported Specs
+## Optional Specs
 
-Specs for the `az`, `gcloud`, & `aws` CLIs are not supported in inshellisense due to their large size.
+Install large specs from the matching GitHub release with `is specs install <name>` (`aws`, `az`, or `gcloud`). Restart your session to use them.
 
 ## Contributing
 
