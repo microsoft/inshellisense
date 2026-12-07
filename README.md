@@ -193,6 +193,10 @@ You can use square (the default) or rounded corners for suggestion and descripti
 boxBorderStyle = "rounded"
 ```
 
+## Local Specs
+
+Use the [spec authoring skill](.github/skills/create-inshellisense-spec/SKILL.md) to create a local Fig spec and register it in the existing `index.js`. Run `is specs validate <path>` to check a trusted spec, then `is complete "<input>"` to inspect its suggestions.
+
 ## Unsupported Specs
 
 Specs for the `az`, `gcloud`, & `aws` CLIs are not supported in inshellisense due to their large size.
