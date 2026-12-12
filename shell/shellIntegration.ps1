@@ -16,10 +16,10 @@ function Global:__IS-Escape-Value([string]$value) {
 }
 
 function Global:Prompt() {
-    $Result = "$([char]0x1b)]6973;PS`a"
+    $Result = "$([char]0x1b)]133;A`a"
     $OriginalPrompt += $Global:__IsOriginalPrompt.Invoke()
     $Result += $OriginalPrompt
-    $Result += "$([char]0x1b)]6973;PE`a"
+    $Result += "$([char]0x1b)]133;B`a"
 
     $Result += if ($pwd.Provider.Name -eq 'FileSystem') { "$([char]0x1b)]6973;CWD;$(__IS-Escape-Value $pwd.ProviderPath)`a" }
     return $Result

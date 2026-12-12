@@ -3,6 +3,7 @@
 
 import convert from "color-convert";
 import { IBufferCell, IBufferLine, IMarker, Terminal } from "@xterm/headless";
+import { SemanticPromptMarker, semanticPromptOsc } from "../utils/ansi.js";
 import { getShellPromptRewrites, Shell } from "../utils/shell.js";
 import log from "../utils/log.js";
 import { endTiming, startTiming } from "../utils/performance.js";
@@ -46,6 +47,35 @@ export class CommandManager {
       this._syncStateSnapshot();
     });
 
+    let skipPromptEnd = false;
+    const handlePromptMarker = (data: string) => {
+      if (this.#suspended) return false;
+      const [marker, ...options] = data.split(";");
+      switch (marker) {
+        case "P":
+        case SemanticPromptMarker.PromptStart: {
+          const kind = options.find((option) => option.startsWith("k="));
+          const primary = kind == null || kind === "k=i";
+          // A right prompt can precede the primary B; a continuation has its own B after it.
+          skipPromptEnd = !primary && this.#activeCommand.promptEndMarker != null;
+          if (!primary) return false;
+          this.handlePromptStart();
+          return true;
+        }
+        case SemanticPromptMarker.PromptEnd:
+          if (skipPromptEnd) {
+            skipPromptEnd = false;
+            return false;
+          }
+          this.handlePromptEnd();
+          return true;
+        default:
+          return false;
+      }
+    };
+    this.#terminal.parser.registerOscHandler(semanticPromptOsc, handlePromptMarker);
+    // Nu uses VS Code's OSC 633 instead of OSC 133 in the integrated terminal.
+    if (shell === Shell.Nushell) this.#terminal.parser.registerOscHandler(633, handlePromptMarker);
     this.#terminal.parser.registerCsiHandler({ final: "J" }, (params) => {
       if (params.at(0) == 3 || params.at(0) == 2) {
         this.handleClear();
@@ -60,7 +90,7 @@ export class CommandManager {
   }
 
   handlePromptEnd() {
-    if (this.#suspended) return;
+    if (this.#suspended || this.#activeCommand.promptStartMarker == null) return;
     if (this.#hasBeenAccepted()) {
       this.#activeCommand = {};
       this._syncStateSnapshot();
@@ -81,7 +111,10 @@ export class CommandManager {
     const hasRightPrompt = Array.from({ length: rightPromptLookbackWidth })
       .map((_, i) => promptLine?.length - 1 - i)
       .some((x) => promptLine.getCell(x)?.getChars().trim() != "");
-    if (hasRightPrompt) {
+    if (this.#shell === Shell.Nushell && this.#activeCommand.promptEndX != null) {
+      // Reedline restores the input cursor after painting the right prompt.
+      this.#activeCommand.promptText = promptLine.translateToString(false, 0, this.#activeCommand.promptEndX);
+    } else if (hasRightPrompt) {
       const whitespace = " ".repeat(commandWhitespaceTerminationWidth);
       const whitespaceIdx = promptLineText.indexOf(whitespace);
       if (whitespaceIdx != -1) {

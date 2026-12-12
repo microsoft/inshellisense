@@ -11,7 +11,6 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import pty from "node-pty";
 import type { IPty, IEvent } from "node-pty";
 import { Shell, userZdotdir, zdotdir } from "../utils/shell.js";
-import { IsTermOscPs, IstermOscPt, IstermPromptStart, IstermPromptEnd } from "../utils/ansi.js";
 import xterm from "@xterm/headless";
 import type { IBuffer, IBufferCell } from "@xterm/xterm";
 
@@ -100,7 +99,7 @@ export class ISTerm implements IPty {
     });
 
     this.#ptyEmitter = new EventEmitter();
-    this.#term.parser.registerOscHandler(IsTermOscPs, (data) => this._handleIsSequence(data));
+    this.#term.parser.registerOscHandler(ansi.IsTermOscPs, (data) => this._handleIsSequence(data));
     this.#commandManager = new CommandManager(this.#term, shell);
     this.#shell = shell;
     this.#term.buffer.onBufferChange((buffer) => this.#ptyEmitter.emit(ISTermOnBufferChangeEvent, buffer.type));
@@ -175,24 +174,10 @@ export class ISTerm implements IPty {
   }
 
   private _handleIsSequence(data: string): boolean {
-    const argsIndex = data.indexOf(";");
-    const sequence = argsIndex === -1 ? data : data.substring(0, argsIndex);
-    switch (sequence) {
-      case IstermOscPt.PromptStarted:
-        this.#commandManager.handlePromptStart();
-        break;
-      case IstermOscPt.PromptEnded:
-        this.#commandManager.handlePromptEnd();
-        break;
-      case IstermOscPt.CurrentWorkingDirectory: {
-        const cwd = data.split(";").at(1);
-        if (cwd != null) {
-          this.cwd = path.resolve(this._sanitizedCwd(this._deserializeIsMessage(cwd)));
-        }
-        break;
-      }
-      default:
-        return false;
+    const [sequence, cwd] = data.split(";", 2);
+    if (sequence !== "CWD") return false;
+    if (cwd != null) {
+      this.cwd = path.resolve(this._sanitizedCwd(this._deserializeIsMessage(cwd)));
     }
     return true;
   }
@@ -494,10 +479,10 @@ const convertToPtyEnv = (shell: Shell, underTest: boolean, login: boolean) => {
   switch (shell) {
     case Shell.Cmd: {
       if (underTest) {
-        return { ...env, PROMPT: `${IstermPromptStart}$G ${IstermPromptEnd}` };
+        return { ...env, PROMPT: `${ansi.promptStart}$G ${ansi.promptEnd}` };
       }
       const prompt = process.env.PROMPT ? process.env.PROMPT : "$P$G";
-      return { ...env, PROMPT: `${IstermPromptStart}${prompt}${IstermPromptEnd}` };
+      return { ...env, PROMPT: `${ansi.promptStart}${prompt}${ansi.promptEnd}` };
     }
     case Shell.Zsh: {
       return { ...env, ZDOTDIR: zdotdir, USER_ZDOTDIR: userZdotdir };

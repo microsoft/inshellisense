@@ -11,11 +11,11 @@ if [[ -f $USER_ZDOTDIR/.zshrc ]]; then
 fi
 
 __is_prompt_start() {
-	builtin printf '\e]6973;PS\a' > /dev/tty
+	builtin printf '\e]133;A\a' > /dev/tty
 }
 
 __is_prompt_end() {
-	builtin printf '\e]6973;PE\a' > /dev/tty
+	builtin printf '\e]133;B\a' > /dev/tty
 }
 
 __is_escape_value() {
@@ -55,20 +55,19 @@ __is_update_cwd() {
 __is_precmd() {
 	__is_update_cwd
 	if [[ $ISTERM_TESTING == "1" ]]; then
-		PS1="%{$(__is_prompt_start)%}> %{$(__is_prompt_end)%}"
+		PS1="> "
 	fi
+	__is_prompt_start
 }
 
 if (( ${+widgets[zle-line-init]} )); then
 	zle -A zle-line-init __is_orig_zle_line_init
 	__is_zle_line_init() {
-		__is_prompt_start
 		zle __is_orig_zle_line_init
 		__is_prompt_end
 	}
 else
 	__is_zle_line_init() {
-		__is_prompt_start
 		__is_prompt_end
 	}
 fi

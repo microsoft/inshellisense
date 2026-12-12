@@ -9,16 +9,14 @@ const BEL = "\u0007";
 export const shouldFallbackToDec = () => process.env.TERMINAL_EMULATOR === "JetBrains-JediTerm";
 
 export const IsTermOscPs = 6973;
-const IS_OSC = OSC + IsTermOscPs + ";";
-
-export enum IstermOscPt {
-  PromptStarted = "PS",
-  PromptEnded = "PE",
-  CurrentWorkingDirectory = "CWD",
+export const semanticPromptOsc = 133;
+export enum SemanticPromptMarker {
+  PromptStart = "A",
+  PromptEnd = "B",
 }
 
-export const IstermPromptStart = IS_OSC + IstermOscPt.PromptStarted + BEL;
-export const IstermPromptEnd = IS_OSC + IstermOscPt.PromptEnded + BEL;
+export const promptStart = `${OSC}${semanticPromptOsc};${SemanticPromptMarker.PromptStart}${BEL}`;
+export const promptEnd = `${OSC}${semanticPromptOsc};${SemanticPromptMarker.PromptEnd}${BEL}`;
 export const cursorHide = CSI + "?25l";
 export const cursorShow = CSI + "?25h";
 export const cursorNextLine = CSI + "E";

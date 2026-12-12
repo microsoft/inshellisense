@@ -2,11 +2,11 @@ import os
 from xonsh.main import XSH
 
 def __is_prompt_start() -> str:
-    return "\001" + "\x1b]6973;PS\x07"
+    return "\001" + "\x1b]133;A\x07"
 
 
 def __is_prompt_end() -> str:
-    return "\001" + "\x1b]6973;PE\x07" + "\002"
+    return "\001" + "\x1b]133;B\x07" + "\002"
 
 def __is_escape_value(value: str) -> str:
     byte_list = [bytes([byte]).decode("utf-8") for byte in list(value.encode("utf-8"))]

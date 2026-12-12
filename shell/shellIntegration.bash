@@ -27,11 +27,11 @@ fi
 unset __is_shell_source
 
 __is_prompt_start() {
-	builtin printf '\e]6973;PS\a'
+	builtin printf '\e]133;A\a'
 }
 
 __is_prompt_end() {
-	builtin printf '\e]6973;PE\a'
+	builtin printf '\e]133;B\a'
 }
 
 __is_escape_value() {
