@@ -22,22 +22,29 @@ const writeOutput = (data: string) => {
 
 export const render = async (program: Command, shell: Shell, underTest: boolean, login: boolean) => {
   const [isterm, { SuggestionManager }] = await Promise.all([import("../isterm/index.js"), import("./suggestionManager.js")]);
-  const term = await isterm.default.spawn(program, { shell, rows: process.stdout.rows, cols: process.stdout.columns, underTest, login });
+  let exited = false;
+  const stdio = new StdioProxy({
+    onTerminalResponse: (data) => {
+      if (!exited) term.write(data);
+    },
+  });
+  const term = await isterm.default.spawn(program, {
+    shell,
+    rows: process.stdout.rows,
+    cols: process.stdout.columns,
+    underTest,
+    login,
+    onTerminalQuery: (selector) => stdio.expectResponse(selector),
+  });
   const suggestions = new SuggestionManager(term, shell);
   const renderer = new SuggestionRenderer(term, suggestions, writeOutput);
   let commandStateVersion = term.getCommandStateVersion();
   let backspaceEchoPending = false;
-  let termExited = false;
 
   const stdinStartedInRawMode = process.stdin.isRaw;
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
-  const stdio = new StdioProxy({
-    onTerminalResponse: (data) => {
-      if (!termExited) term.write(data);
-    },
-  });
   const forwardInput = (data: string) => {
-    if (!termExited) term.write(normalizeBackspace(data, shell));
+    if (!exited) term.write(normalizeBackspace(data, shell));
   };
   const handleInput = (data: Buffer | string) => stdio.handleInput(data, term.isAlternateBuffer() ? forwardInput : undefined);
   process.stdin.on("data", handleInput);
@@ -81,34 +88,39 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   });
 
   stdio.onKeypress((...keyPress: KeyPressEvent) => {
-    if (termExited) return;
+    if (exited) return;
     const press = keyPress[1];
     if (term.isAlternateBuffer()) {
       forwardInput(press.sequence);
       return;
     }
 
-    const inputHandled = suggestions.update(press, renderer.hasVisibleSuggestions);
-    if (renderer.hasVisibleSuggestions && inputHandled) {
-      term.noop();
-    } else if (!inputHandled) {
-      if (press.name === "backspace") {
-        backspaceEchoPending = true;
-      }
+    switch (suggestions.update(press, renderer.hasVisibleSuggestions)) {
+      case "consume":
+        return;
+      case "redraw":
+        term.noop();
+        return;
+      case "dismissAndForward":
+        renderer.renderSuggestionUpdate(backspaceEchoPending);
+        break;
+    }
+    if (press.name === "backspace") {
+      backspaceEchoPending = true;
       forwardInput(press.sequence);
+    } else {
+      term.write(press.sequence);
     }
   });
 
-  term.onExit(({ exitCode }) => {
-    termExited = true;
-    void (async () => {
-      await stdio.waitForPendingTerminalResponses();
-      process.stdin.removeListener("data", handleInput);
-      writeOutput(stdio.dispose());
-      if (!stdinStartedInRawMode) process.stdin.setRawMode(false);
-      process.stdout.write(resetToInitialState);
-      process.exit(exitCode);
-    })();
+  term.onExit(async ({ exitCode }) => {
+    exited = true;
+    await stdio.waitForResponses();
+    process.stdin.removeListener("data", handleInput);
+    writeOutput(stdio.dispose());
+    if (!stdinStartedInRawMode) process.stdin.setRawMode(false);
+    process.stdout.write(resetToInitialState);
+    process.exit(exitCode);
   });
 
   process.stdout.on("resize", () => {

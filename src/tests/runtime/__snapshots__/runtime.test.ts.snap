@@ -333,6 +333,133 @@ exports[`parseCommand completedOptionWithArg 1`] = `
 
 exports[`parseCommand emptySuggestions 1`] = `undefined`;
 
+exports[`parseCommand exactAliasMatchRanksFirst 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": false,
+    "token": "i",
+    "tokenLength": 1,
+  },
+  "suggestions": [
+    {
+      "allNames": [
+        "install",
+        "i",
+        "add",
+      ],
+      "description": "Install a package and its dependencies",
+      "hidden": undefined,
+      "icon": "📦",
+      "insertValue": undefined,
+      "name": "i",
+      "priority": 50,
+      "type": undefined,
+    },
+  ],
+}
+`;
+
+exports[`parseCommand exactBranchRanksAboveCurrentBranch 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": false,
+    "isPath": true,
+    "isPathComplete": false,
+    "token": "feat/search-",
+    "tokenLength": 12,
+  },
+  "suggestions": [
+    {
+      "allNames": [
+        "feat/search-",
+      ],
+      "description": "Branch",
+      "hidden": undefined,
+      "icon": "📀",
+      "insertValue": undefined,
+      "name": "feat/search-",
+      "priority": 75,
+      "type": undefined,
+    },
+    {
+      "allNames": [
+        "feat/search-1234",
+      ],
+      "description": "Current branch",
+      "hidden": undefined,
+      "icon": "⭐️",
+      "insertValue": undefined,
+      "name": "feat/search-1234",
+      "priority": 100,
+      "type": undefined,
+    },
+    {
+      "allNames": [
+        "fix/search-5678",
+      ],
+      "description": "Branch",
+      "hidden": undefined,
+      "icon": "📀",
+      "insertValue": undefined,
+      "name": "fix/search-5678",
+      "priority": 75,
+      "type": undefined,
+    },
+  ],
+}
+`;
+
+exports[`parseCommand exactOptionMatchIsCaseSensitive 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": true,
+    "token": "-L",
+    "tokenLength": 2,
+  },
+  "suggestions": [
+    {
+      "allNames": [
+        "-L",
+      ],
+      "description": "Follow all symbolic links to final target and list the file or directory the link references rather than the link itself.  This option cancels the -P option",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "-L",
+      "priority": 50,
+      "type": undefined,
+    },
+    {
+      "allNames": [
+        "package-lock.json",
+      ],
+      "description": undefined,
+      "hidden": undefined,
+      "icon": "📄",
+      "insertValue": "package-lock.json",
+      "name": "package-lock.json",
+      "priority": 55,
+      "type": "file",
+    },
+    {
+      "allNames": [
+        "-l",
+      ],
+      "description": "(The lowercase letter \`\`ell''.)  List in long format.  (See below.)  A total sum for all the file sizes is output on a line before the long listing",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "-l",
+      "priority": 50,
+      "type": undefined,
+    },
+  ],
+}
+`;
+
 exports[`parseCommand exclusiveOnOption 1`] = `
 {
   "activeToken": {
@@ -587,6 +714,18 @@ exports[`parseCommand optionsSuggestedAfterVariadicArg 1`] = `
   "suggestions": [
     {
       "allNames": [
+        "-l",
+      ],
+      "description": "(The lowercase letter \`\`ell''.)  List in long format.  (See below.)  A total sum for all the file sizes is output on a line before the long listing",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "-l",
+      "priority": 50,
+      "type": undefined,
+    },
+    {
+      "allNames": [
         "package-lock.json",
       ],
       "description": undefined,
@@ -606,18 +745,6 @@ exports[`parseCommand optionsSuggestedAfterVariadicArg 1`] = `
       "icon": "🔗",
       "insertValue": undefined,
       "name": "-L",
-      "priority": 50,
-      "type": undefined,
-    },
-    {
-      "allNames": [
-        "-l",
-      ],
-      "description": "(The lowercase letter \`\`ell''.)  List in long format.  (See below.)  A total sum for all the file sizes is output on a line before the long listing",
-      "hidden": undefined,
-      "icon": "🔗",
-      "insertValue": undefined,
-      "name": "-l",
       "priority": 50,
       "type": undefined,
     },

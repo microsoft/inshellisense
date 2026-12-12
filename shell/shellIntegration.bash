@@ -1,5 +1,27 @@
-if [ -z "$ISTERM_LOGIN" ] && [ -r ~/.bashrc ]; then
-	. ~/.bashrc
+if [ -z "${ISTERM_BASH_INIT:-}" ]; then
+	if [ -r ~/.bashrc ]; then
+		. ~/.bashrc
+	fi
+else
+	# Login Bash ignores --init-file. ENV gets us here before the profiles, with the real HOME.
+	if [[ $ISTERM_BASH_MODE != posix ]]; then
+		set +o posix
+		if [[ $ISTERM_BASH_MODE != inherit_errexit ]]; then shopt -u inherit_errexit 2>/dev/null || :; fi
+	fi
+	unset ENV
+	if [[ ${ISTERM_USER_ENV+x} ]]; then export ENV="$ISTERM_USER_ENV"; fi
+	unset ISTERM_BASH_INIT ISTERM_USER_ENV ISTERM_BASH_MODE
+	if [ -r /etc/profile ]; then
+		. /etc/profile
+	fi
+	# execute the first that exists
+	if [ -r ~/.bash_profile ]; then
+		. ~/.bash_profile
+	elif [ -r ~/.bash_login ]; then
+		. ~/.bash_login
+	elif [ -r ~/.profile ]; then
+		. ~/.profile
+	fi
 fi
 
 __is_shell_source="${BASH_SOURCE[0]}"

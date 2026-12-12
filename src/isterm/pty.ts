@@ -10,7 +10,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 
 import pty from "node-pty";
 import type { IPty, IEvent } from "node-pty";
-import { getBashLoginEnvironment, setupBashLoginShell, Shell, userZdotdir, zdotdir } from "../utils/shell.js";
+import { Shell, userZdotdir, zdotdir } from "../utils/shell.js";
 import { IsTermOscPs, IstermOscPt, IstermPromptStart, IstermPromptEnd } from "../utils/ansi.js";
 import xterm from "@xterm/headless";
 import type { IBuffer, IBufferCell } from "@xterm/xterm";
@@ -41,6 +41,7 @@ type ISTermOptions = {
   shellArgs?: string[];
   underTest: boolean;
   login: boolean;
+  onTerminalQuery?: (selector: number) => void;
 };
 
 export type ISTermPatch = {
@@ -70,14 +71,13 @@ export class ISTerm implements IPty {
   readonly #shell: Shell;
   #pendingData: string[] = [];
 
-  constructor({ shell, cols, rows, env, shellTarget, shellArgs, underTest, login }: ISTermOptions & { shellTarget: string }) {
-    const ptyEnv = { ...convertToPtyEnv(shell, underTest, login), ...env };
+  constructor({ shell, cols, rows, env, shellTarget, shellArgs, underTest, login, onTerminalQuery }: ISTermOptions & { shellTarget: string }) {
     this.#pty = pty.spawn(shellTarget, shellArgs ?? [], {
       name: "xterm-256color",
       cols,
       rows,
       cwd: process.cwd(),
-      env: shell === Shell.Bash && login ? getBashLoginEnvironment(ptyEnv) : ptyEnv,
+      env: { ...convertToPtyEnv(shell, underTest, login), ...env },
       useConpty: true,
       useConptyDll: true,
     });
@@ -90,6 +90,21 @@ export class ISTerm implements IPty {
     this.#term = new xterm.Terminal({ allowProposedApi: true, rows, cols });
     this.#term.loadAddon(unicode11Addon);
     this.#term.unicode.activeVersion = "11";
+    for (const prefix of ["", "?"]) {
+      this.#term.parser.registerCsiHandler({ prefix, final: "n" }, (params) => {
+        if (params[0] === 6) onTerminalQuery?.(6);
+        return false;
+      });
+    }
+    for (const color of [10, 11, 12]) {
+      this.#term.parser.registerOscHandler(color, (payload) => {
+        // OSC 10;?;? requests both foreground (10) and background (11).
+        payload.split(";", 13 - color).forEach((value, i) => {
+          if (value === "?") onTerminalQuery?.(color + i);
+        });
+        return false;
+      });
+    }
 
     this.#ptyEmitter = new EventEmitter();
     this.#term.parser.registerOscHandler(IsTermOscPs, (data) => this._handleIsSequence(data));
@@ -137,7 +152,8 @@ export class ISTerm implements IPty {
         dispose: () => this.#ptyEmitter.removeListener(ISTermOnBufferChangeEvent, listener),
       };
     };
-    this.onExit = this.#pty.onExit;
+    // Account for queries in the last PTY write before handing stdin back to the caller.
+    this.onExit = (listener) => this.#pty.onExit((event) => this.#term.write("", () => listener(event)));
   }
 
   on(event: "data", listener: (data: string) => void): void;
@@ -402,9 +418,6 @@ export class ISTerm implements IPty {
 }
 
 export const spawn = async (program: Command, options: ISTermOptions): Promise<ISTerm> => {
-  if (options.shell === Shell.Bash && options.login) {
-    await setupBashLoginShell();
-  }
   const { shellTarget, shellArgs } = await convertToPtyTarget(options.shell, options.underTest, options.login);
   if (!(await shellExists(shellTarget))) {
     program.error(`shell not found on PATH: ${shellTarget}`, { exitCode: 1 });
@@ -425,7 +438,7 @@ const convertToPtyTarget = async (shell: Shell, underTest: boolean, login: boole
 
   switch (shell) {
     case Shell.Bash:
-      shellArgs = login ? ["--login"] : ["--init-file", path.join(shellResourcesPath, "shellIntegration.bash")];
+      shellArgs = login ? ["--login", "--noprofile", "--posix"] : ["--init-file", path.join(shellResourcesPath, "shellIntegration.bash")];
       break;
     case Shell.Powershell:
     case Shell.Pwsh:
@@ -481,6 +494,16 @@ const convertToPtyEnv = (shell: Shell, underTest: boolean, login: boolean) => {
   if (login) env.ISTERM_LOGIN = "1";
 
   switch (shell) {
+    case Shell.Bash:
+      if (login) {
+        if (process.env.ENV !== undefined) env.ISTERM_USER_ENV = process.env.ENV;
+        env.ISTERM_BASH_INIT = path.join(shellResourcesPath, "shellIntegration.bash").split(path.sep).join("/");
+        // Bash expands ENV; expand a variable rather than evaluating the installation path.
+        env.ENV = "${ISTERM_BASH_INIT}";
+        const posix = env.POSIXLY_CORRECT != null || env.POSIX_PEDANTIC != null || env.SHELLOPTS?.split(":").includes("posix");
+        env.ISTERM_BASH_MODE = posix ? "posix" : env.BASHOPTS?.split(":").includes("inherit_errexit") ? "inherit_errexit" : "bash";
+      }
+      break;
     case Shell.Cmd: {
       if (underTest) {
         return { ...env, PROMPT: `${IstermPromptStart}$G ${IstermPromptEnd}` };

@@ -126,12 +126,32 @@ key = "escape"
 
 Key names are matched against the Node.js [keypress](https://nodejs.org/api/readline.html#readlineemitkeypresseventsstream-interface) events.
 
+Set `suggestionBoundaryAction` at the top level of the config to choose what happens when you press Previous on the first suggestion or Next on the last.
+
+```toml
+suggestionBoundaryAction = "wait"
+```
+
+- `wait` keeps the selection at the edge. This is the default.
+- `wrap` moves the selection to the opposite end of the list.
+- `exit` closes the menu and passes the key to the shell. With the default Up and Down bindings, this lets you browse command history. The menu stays hidden as you keep pressing Up or Down.
+
 ### Alias Expansion
 
 Inshellisense supports expanding aliases for bash/zsh shells. You can enable alias expansion in your config file:
 
 ```toml
 useAliases = true
+```
+
+### Generated Spec Caching
+
+Generated root specs are cached by spec and working directory while you edit a prompt. The cache is cleared between prompts, and specs with `cache: false` always regenerate. Argument suggestion generators continue to refresh according to their own settings. Failed or cancelled spec generation is not cached.
+
+Caching is enabled by default. To regenerate root specs on every completion request, add this top-level setting to your config file:
+
+```toml
+cacheGeneratedSpecs = false
 ```
 
 ### NerdFonts
@@ -142,13 +162,20 @@ If you are using a [NerdFont](https://www.nerdfonts.com/) patched font, you can 
 useNerdFont = true
 ```
 
-### Max Suggestions
+### Suggestion and description size
 
-You can change the maximum number of suggestions displayed in the autocomplete list at one time in your config file:
+Defaults for these top-level config options:
 
 ```toml
-maxSuggestions = 10
+maxSuggestions = 5
+descriptionWidth = 30
+descriptionHeight = 5
+truncateDescriptions = true
 ```
+
+Width includes borders; height counts text rows.
+
+Set `truncateDescriptions = false` to grow descriptions proportionally, then along the remaining dimension. Text is still truncated if it cannot fit.
 
 ### Active Suggestion Background Color
 
@@ -165,6 +192,10 @@ You can use square (the default) or rounded corners for suggestion and descripti
 ```toml
 boxBorderStyle = "rounded"
 ```
+
+## Local Specs
+
+Use the [spec authoring skill](.github/skills/create-inshellisense-spec/SKILL.md) to create a local Fig spec and register it in the existing `index.js`. Run `is specs validate <path>` to check a trusted spec, then `is complete "<input>"` to inspect its suggestions.
 
 ## Unsupported Specs
 

@@ -1,12 +1,55 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+import { jest } from "@jest/globals";
 import fs from "node:fs";
 
-import { getSuggestions } from "../../runtime/runtime.js";
 import { Shell } from "../../utils/shell.js";
-import { SuggestionIcons } from "../../runtime/suggestion.js";
 import { unpackResources } from "../../utils/node.js";
+
+const utils = await import("../../runtime/utils.js");
+const executeNugetSearch = jest.fn<Fig.ExecuteCommandFunction>().mockResolvedValue({
+  status: 0,
+  stderr: "",
+  stdout: JSON.stringify({
+    data: [
+      {
+        id: "Microsoft.Azure.WebJobs.Core",
+        title: "Microsoft.Azure.WebJobs.Core",
+        description:
+          "This package provides the core Types and Attribute definitions for the WebJobs SDK. For more information, please visit https://go.microsoft.com/fwlink/?linkid=2279708.",
+      },
+    ],
+  }),
+});
+
+const executeGitBranch = jest.fn<Fig.ExecuteCommandFunction>().mockResolvedValue({
+  status: 0,
+  stderr: "",
+  stdout: "* feat/search-1234\n  feat/search-\n  fix/search-5678\n",
+});
+
+jest.unstable_mockModule("../../runtime/utils.js", () => ({
+  ...utils,
+  buildExecuteShellCommand: (timeout: number, signal?: AbortSignal): Fig.ExecuteCommandFunction => {
+    const execute = utils.buildExecuteShellCommand(timeout, signal);
+    return async (input) => {
+      if (input.command === "dotnet" && input.args.join(" ") === "tool list --global") {
+        return { status: 0, stderr: "", stdout: "" };
+      }
+      if (input.command === "curl" && input.args.at(-1)?.startsWith("https://azuresearch-usnc.nuget.org/query?")) {
+        return executeNugetSearch(input);
+      }
+      if (input.command === "git" && input.args.includes("branch")) {
+        return executeGitBranch(input);
+      }
+      return execute(input);
+    };
+  },
+}));
+
+const { getSuggestions } = await import("../../runtime/runtime.js");
+const { SuggestionIcons } = await import("../../runtime/suggestion.js");
 
 const testData = [
   { name: "partialPrefixFilter", command: "git sta" },
@@ -27,12 +70,14 @@ const testData = [
   { name: "nestedNonCommands", command: "az az ", skip: true }, // no longer supported
   { name: "loadSpec", command: "aws acm add", skip: true }, // no longer loaded
   { name: "noArgsArgumentGiven", command: "gcc lab ", maxSuggestions: 3 },
-  { name: "generatorUsingPartialInput", command: "dotnet add package Microsoft.Azure.WebJobs.Cor", maxSuggestions: 1 },
   { name: "pathSuggestion", command: "source she" },
   { name: "pathNestedSuggestion", command: "source .github/work" },
   { name: "pathWithFileSuggestion", command: "source shell/", maxSuggestions: 1 },
   { name: "pathWithFileFilteredSuggestion", command: "source shell/shellIntegration.", maxSuggestions: 1 },
   { name: "pathPrefixMatchesRankedFirst", command: "cd s" },
+  { name: "exactBranchRanksAboveCurrentBranch", command: "git checkout feat/search-" },
+  { name: "exactOptionMatchIsCaseSensitive", command: "ls -L", maxSuggestions: 3 },
+  { name: "exactAliasMatchRanksFirst", command: "npm i", maxSuggestions: 1 },
 ];
 
 beforeAll(async () => await unpackResources());
@@ -47,6 +92,20 @@ describe(`parseCommand`, () => {
       }
       expect(suggestions).toMatchSnapshot();
     });
+  });
+
+  test("generatorUsingPartialInput", async () => {
+    const suggestions = await getSuggestions("dotnet add package Microsoft.Azure.WebJobs.Cor", process.cwd(), Shell.Bash);
+    if (suggestions != null) {
+      suggestions.suggestions = suggestions.suggestions.slice(0, 1);
+    }
+
+    expect(executeNugetSearch).toHaveBeenCalledWith({
+      command: "curl",
+      args: ["-s", "-H", "Accept: application/json", "https://azuresearch-usnc.nuget.org/query?packageType=Dependency&q=Microsoft.Azure.WebJobs.Cor"],
+      cwd: process.cwd(),
+    });
+    expect(suggestions).toMatchSnapshot();
   });
 });
 
