@@ -24,7 +24,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   const [isterm, { SuggestionManager }] = await Promise.all([import("../isterm/index.js"), import("./suggestionManager.js")]);
   let exited = false;
   const stdio = new StdioProxy({
-    onTerminalResponse: (data) => {
+    writeToPty: (data) => {
       if (!exited) term.write(data);
     },
   });
@@ -62,6 +62,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   );
 
   term.onBufferChange(async (bufferType) => {
+    if (exited) return;
     await renderer.handleBufferChange(bufferType);
     backspaceEchoPending = false;
   });
@@ -69,9 +70,11 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   term.onData((data) => {
     const dataTiming = startTiming();
     try {
-      renderer.renderPtyData(stdio.handleOutput(data), backspaceEchoPending);
+      const output = stdio.handleOutput(data);
+      if (exited) return writeOutput(output);
+      renderer.renderPtyData(output, backspaceEchoPending);
 
-      if (exited || term.isAlternateBuffer()) {
+      if (term.isAlternateBuffer()) {
         commandStateVersion = term.getCommandStateVersion();
         backspaceEchoPending = false;
         return;
@@ -119,6 +122,8 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   process.stdout.on("resize", handleResize);
   term.onExit(async ({ exitCode }) => {
     exited = true;
+    suggestions.invalidate();
+    renderer.dispose();
     process.stdout.removeListener("resize", handleResize);
     // Let xterm register requests from the final PTY write before waiting for their replies.
     await term.flushOutput();

@@ -12,7 +12,7 @@ const createRouter = () => {
   const keypresses: string[] = [];
   const toggles: boolean[] = [];
   const proxy = new StdioProxy({
-    onTerminalResponse: (data) => responses.push(data),
+    writeToPty: (data) => responses.push(data),
     onWin32InputMode: (enabled) => toggles.push(enabled),
   });
   proxy.onKeypress((_value, key) => keypresses.push(key.sequence));
@@ -136,7 +136,7 @@ test("handles cursor-position reports split across chunks", () => {
 test("consumes private cursor-position reports", () => {
   const { keypresses, responses, proxy } = createRouter();
 
-  proxy.expectResponse(6);
+  proxy.expectResponse("?6");
   proxy.handleInput(Buffer.from("\u001B[?2;7R"));
 
   expect(responses).toEqual(["\u001B[?2;7R"]);
@@ -160,7 +160,7 @@ test.each(["raw", "keypress"])("keeps split reports in order with adjacent %s in
   ] as const) {
     for (let split = 1; split < report.length; split++) {
       const routed: string[] = [];
-      const proxy = new StdioProxy({ onTerminalResponse: (data) => routed.push(`report:${data}`) });
+      const proxy = new StdioProxy({ writeToPty: (data) => routed.push(`report:${data}`) });
       proxy.onKeypress((_value, key) => routed.push(`key:${key.sequence}`));
       const forward = route === "raw" ? (data: string) => routed.push(`raw:${data}`) : undefined;
       proxy.expectResponse(selector);
@@ -192,16 +192,111 @@ test.each([false, true])("releases Escape once on the current route (raw: %s)", 
   }
 });
 
-test("a report does not split a pending arrow key on entering the raw route", () => {
+test.each([true, false])("a report does not split a pending arrow key on entering the raw route (query first: %s)", (queryFirst) => {
   const { proxy, keypresses, responses } = createRouter();
   const raw: string[] = [];
+  if (queryFirst) proxy.expectResponse(6);
   proxy.handleInput("a\x1b");
-  proxy.expectResponse(6);
+  if (!queryFirst) proxy.expectResponse(6);
   proxy.handleInput("\x1b[2;7R[A", () => (data) => raw.push(data));
   expect(raw).toEqual(["\x1b[A"]);
   expect(keypresses).toEqual(["a"]);
   expect(responses).toEqual(["\x1b[2;7R"]);
   proxy.dispose();
+});
+
+test("a report arriving during the Escape window does not restart the keyboard deadline", () => {
+  jest.useFakeTimers();
+  const { proxy, keypresses, responses } = createRouter();
+  try {
+    proxy.expectResponse(6);
+    proxy.handleInput("\x1b");
+    jest.advanceTimersByTime(35);
+    proxy.handleInput("\x1b[2;7R");
+    jest.advanceTimersByTime(30);
+    proxy.handleInput("a");
+    expect(keypresses).toEqual(["\x1b", "a"]);
+    expect(responses).toEqual(["\x1b[2;7R"]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test("an older partial keyboard sequence sees Escape before the next key", () => {
+  jest.useFakeTimers();
+  const { proxy, keypresses } = createRouter();
+  try {
+    proxy.expectResponse(11);
+    proxy.handleInput("\x1bO");
+    proxy.handleInput("\x1b");
+    jest.advanceTimersByTime(80);
+    proxy.handleInput("a");
+    expect(keypresses).toEqual(["\x1bO\x1b", "a"]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test("pasted reports and keys stay literal even across split paste markers", () => {
+  const wire: string[] = [];
+  const proxy = new StdioProxy({ writeToPty: (data) => wire.push(data) });
+  const report = "\x1b]11;rgb:0/0/0\x07";
+  const paste = `\x1b[200~hello${report}\x1b[A\t\x1b[201~`;
+  proxy.onKeypress((_value, key) => wire.push(key.sequence));
+  proxy.expectResponse(11);
+  for (const byte of paste) proxy.handleInput(byte);
+  proxy.handleInput(report);
+  expect(wire.join("")).toBe(paste + report);
+  expect(wire).not.toContain("\x1b[A"); // sent as literal paste bytes, not a decoded arrow key
+  proxy.dispose();
+});
+
+test("a stale fragmented reply cannot consume a request issued after its first byte", () => {
+  jest.useFakeTimers();
+  const { proxy, responses } = createRouter();
+  try {
+    proxy.expectResponse(11);
+    jest.advanceTimersByTime(1150);
+    proxy.handleInput("\x1b]11;rgb:1111/");
+    jest.advanceTimersByTime(270);
+    proxy.expectResponse(11);
+    proxy.handleInput("1111/1111\x07\x1b]11;rgb:2222/2222/2222\x07");
+    expect(responses).toEqual(["\x1b]11;rgb:2222/2222/2222\x07"]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test("an expired normal report cannot consume a private request, including a slow split DECXCPR", async () => {
+  jest.useFakeTimers();
+  const { proxy, responses, keypresses } = createRouter();
+  try {
+    proxy.expectResponse(6);
+    jest.advanceTimersByTime(650);
+    proxy.expectResponse("?6");
+    jest.advanceTimersByTime(470);
+    proxy.handleInput("\x1b[2;7R\x1b[?24;");
+    jest.advanceTimersByTime(600);
+    proxy.handleInput("65;1R");
+    await proxy.waitForResponses();
+    expect(responses).toEqual(["\x1b[?24;65;1R"]);
+    expect(keypresses).toEqual([]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test.each(["\x1b[?6n", "\x1b]11;?\x07", "\x1b]10;#010203;?\x1b\\"])("keeps outgoing query %j intact across PTY chunks", (query) => {
+  for (let split = 1; split < query.length; split++) {
+    const { proxy } = createRouter();
+    expect(proxy.handleOutput("before" + query.slice(0, split))).toBe("before");
+    expect(proxy.handleOutput(query.slice(split) + "after")).toBe(query + "after");
+    proxy.dispose();
+  }
 });
 
 test.each(["\x1b[2;7R", "\x1b]11;rgb:0/0/0\x07"])("drops unrequested fragmented reports once recognizable: %j", (report) => {

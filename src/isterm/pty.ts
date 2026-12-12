@@ -32,6 +32,7 @@ import { endTiming, startTiming } from "../utils/performance.js";
 const ISTermOnDataEvent = "data";
 const ISTermOnBufferChangeEvent = "bufferChange";
 type BufferType = "active" | "normal";
+export type TerminalQuery = number | "?6";
 
 type ISTermOptions = {
   env?: { [key: string]: string | undefined };
@@ -41,7 +42,7 @@ type ISTermOptions = {
   shellArgs?: string[];
   underTest: boolean;
   login: boolean;
-  onTerminalQuery?: (selector: number) => void;
+  onTerminalQuery?: (selector: TerminalQuery) => void;
 };
 
 export type ISTermPatch = {
@@ -92,7 +93,7 @@ export class ISTerm implements IPty {
     this.#term.unicode.activeVersion = "11";
     for (const prefix of ["", "?"]) {
       this.#term.parser.registerCsiHandler({ prefix, final: "n" }, (params) => {
-        if (params[0] === 6) onTerminalQuery?.(6);
+        if (params[0] === 6) onTerminalQuery?.(prefix === "?" ? "?6" : 6);
         return false;
       });
     }

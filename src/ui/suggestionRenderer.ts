@@ -54,6 +54,12 @@ export class SuggestionRenderer {
     return this.#visible;
   }
 
+  dispose(): void {
+    clearTimeout(this.#resizeRepaint);
+    this.#resizeRepaint = undefined;
+    this.#resizePending = false;
+  }
+
   async handleBufferChange(bufferType: TerminalBuffer): Promise<void> {
     if (bufferType === "alternate") {
       this.#clearNormalBufferSuggestions();
