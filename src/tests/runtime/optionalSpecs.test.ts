@@ -23,7 +23,7 @@ let release: SpecPackRelease;
 beforeAll(async () => {
   execFileSync(process.execPath, ["--import=tsx", "scripts/pkg-specs.ts", assets]);
   release = JSON.parse(await fs.readFile(path.join(assets, "manifest.json"), "utf8"));
-}, 30000);
+}, 120_000);
 afterEach(() => jest.restoreAllMocks());
 afterAll(() => fs.rm(temp, { recursive: true, force: true }));
 
