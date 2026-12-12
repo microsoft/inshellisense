@@ -9,6 +9,7 @@ import { allResourcesPath, getResourcePaths } from "./constants.js";
 import { getVersion } from "./version.js";
 import { createShellConfigs } from "./shell.js";
 import { writeFileAtomic } from "./file.js";
+import { isOptionalSpec } from "./optionalSpecs.js";
 
 const ASSET_PATH_SEP = "____";
 
@@ -86,7 +87,7 @@ const unpackSpecs = async (resources: ResourcePaths, sourceRoot: string): Promis
     const files = entries
       .filter((f) => {
         const fullPath = path.join(autocompleteSpecFolderPath, f.toString());
-        return fs.statSync(fullPath).isFile();
+        return !isOptionalSpec(f.toString()) && fs.statSync(fullPath).isFile();
       })
       .map((f) => f.toString());
 

@@ -1,30 +1,30 @@
 class Inshellisense < Formula
   desc "IDE style command line auto complete"
   homepage "https://github.com/microsoft/inshellisense"
-  version "0.0.4"
+  version "0.1.1"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/microsoft/inshellisense/releases/download/0.0.4/microsoft-inshellisense-darwin-arm64-0.0.4.tgz"
-      sha256 "91e13ed5f8e3a247833dcf3bff5a6180b357e75f9e828626b7bd600735f8c6a2"
+      url "https://github.com/microsoft/inshellisense/releases/download/0.1.1/microsoft-inshellisense-darwin-arm64-0.1.1.tgz"
+      sha256 "27efad01ff6c69cb690261651dc5369fcc6f56e805b1b4c43401e66c034138c7"
     end
 
     on_intel do
-      url "https://github.com/microsoft/inshellisense/releases/download/0.0.4/microsoft-inshellisense-darwin-x64-0.0.4.tgz"
-      sha256 "81a8968c82629dd480061857195f6cca13d6fef57d948edb2a08e014dd7ad7f2"
+      url "https://github.com/microsoft/inshellisense/releases/download/0.1.1/microsoft-inshellisense-darwin-x64-0.1.1.tgz"
+      sha256 "2740a9dbd2e6c3df0b0a0532eb704ecc32819735ef2d1e431437fccdce2a080c"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/microsoft/inshellisense/releases/download/0.0.4/microsoft-inshellisense-linux-arm64-0.0.4.tgz"
-      sha256 "93d9cdb4e78b4ced584af69ab7a97d24aa0a35a174729e04d3e2efd9c5e4a19a"
+      url "https://github.com/microsoft/inshellisense/releases/download/0.1.1/microsoft-inshellisense-linux-arm64-0.1.1.tgz"
+      sha256 "534cc033fdee06bf1bbda31e08a8dd584f284146b09cdb8695497078acdb3ddf"
     end
 
     on_intel do
-      url "https://github.com/microsoft/inshellisense/releases/download/0.0.4/microsoft-inshellisense-linux-x64-0.0.4.tgz"
-      sha256 "5953406744227a285e98056e70fd9d2e59802ba77ea7757c21c32cc56f90ad5f"
+      url "https://github.com/microsoft/inshellisense/releases/download/0.1.1/microsoft-inshellisense-linux-x64-0.1.1.tgz"
+      sha256 "7055b0cf161eb2fb50e874b72bc77c4bce0d04d547089db64e17a7fbe1031a35"
     end
   end
 

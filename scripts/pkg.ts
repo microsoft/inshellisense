@@ -12,6 +12,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
+import { isOptionalSpec } from "../src/utils/optionalSpecs.js";
 
 const require = createRequire(import.meta.url);
 
@@ -126,6 +127,7 @@ const buildBundle = async (): Promise<void> => {
     outfile: BUNDLE_PATH,
     platform: "node",
     format: "cjs",
+    define: { __SPEC_PACK_RELEASE__: process.env.SPEC_PACK_RELEASE ?? "undefined" },
     sourcemap: true,
   });
   console.log(`Built bundle: ${BUNDLE_PATH}`);
@@ -221,7 +223,7 @@ const generateSeaConfig = (): void => {
     .map(String)
     .filter((file) => file.endsWith(".js"))
     .filter((file) => fs.statSync(path.join(specsDir, file)).isFile())
-    .filter((file) => !["gcloud", "az", "aws"].some((name) => file.startsWith(name + path.sep)));
+    .filter((file) => !isOptionalSpec(file));
   
   const assets: Record<string, string> = {};
   shellAssets.forEach((file) => (assets[file] = `shell/${file}`));
