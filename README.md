@@ -199,7 +199,7 @@ Use the [spec authoring skill](.github/skills/create-inshellisense-spec/SKILL.md
 
 ## Optional Specs
 
-Install large specs from the matching GitHub release with `is specs install <name>` (`aws`, `az`, or `gcloud`). They go in `cloud-spec` beside the bundled `spec` directory. Restart your session to use them.
+Install large specs from the matching GitHub release with `is specs install <name>` (`aws`, `az`, or `gcloud`). They go in `optional-spec` beside the bundled `spec` directory. Restart your session to use them.
 
 ## Contributing
 

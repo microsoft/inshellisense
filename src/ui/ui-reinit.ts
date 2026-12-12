@@ -19,8 +19,8 @@ const removeResources = (resourcesPath: string) => {
 
 export const render = async () => {
   if (allResourcesPath !== preferredResourcesPath) {
-    const cloudSpec = getResourcePaths(allResourcesPath).cloudSpec;
-    if (fs.existsSync(cloudSpec)) fs.cpSync(cloudSpec, getResourcePaths(preferredResourcesPath).cloudSpec, { recursive: true, force: false });
+    const optionalSpec = getResourcePaths(allResourcesPath).optionalSpec;
+    if (fs.existsSync(optionalSpec)) fs.cpSync(optionalSpec, getResourcePaths(preferredResourcesPath).optionalSpec, { recursive: true, force: false });
     fs.rmSync(allResourcesPath, { recursive: true, force: true });
   }
   removeResources(preferredResourcesPath);

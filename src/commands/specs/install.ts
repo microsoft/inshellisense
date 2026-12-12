@@ -8,10 +8,10 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { cloudSpecResourcesPath } from "../../utils/constants.js";
+import { optionalSpecResourcesPath } from "../../utils/constants.js";
 import { installedPackPath, optionalSpecs, specPackRelease, type OptionalSpec, type SpecPackRelease } from "../../utils/optionalSpecs.js";
 
-export const installSpecPack = async (name: OptionalSpec, release: SpecPackRelease, directory = cloudSpecResourcesPath): Promise<void> => {
+export const installSpecPack = async (name: OptionalSpec, release: SpecPackRelease, directory = optionalSpecResourcesPath): Promise<void> => {
   const hash = release.hashes[name];
   const destination = path.join(directory, name, hash);
   if ((await installedPackPath(directory, name)) === destination && existsSync(destination)) return;
