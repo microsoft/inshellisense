@@ -4,7 +4,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { jest } from "@jest/globals";
 import xterm from "@xterm/headless";
-import { observeTerminalQueries } from "../../isterm/terminalQueries.js";
+import { HostQueryFramer, observeTerminalQueries } from "../../isterm/terminalQueries.js";
 
 import { disableWin32InputMode, enableWin32InputMode, index } from "../../utils/ansi.js";
 import { StdioProxy } from "../../ui/stdioProxy.js";
@@ -201,7 +201,7 @@ test.each([false, true])("releases Escape once on the current route (raw: %s)", 
 
 test.each([true, false])("a report does not split a pending arrow key on entering the raw route (query first: %s)", (queryFirst) => {
   const reply = "\x1b[2;7R";
-  for (const arrow of ["\x1b[A", "\x1b[1;5A"]) {
+  for (const arrow of ["\x1b[A", "\x1b[1;5A", "\x1b\x1b[A"]) {
     for (let split = 1; split < arrow.length; split++) {
       const wire: string[] = [];
       const proxy = new StdioProxy({ writeToPty: (data) => wire.push(data) });
@@ -291,6 +291,90 @@ test("an already-dispatched Escape cannot start a paste later", () => {
   }
 });
 
+test("three close Escapes retain readline's grouping while a query is pending", () => {
+  jest.useFakeTimers();
+  const { proxy, keypresses } = createRouter();
+  try {
+    proxy.expectResponse(6);
+    for (let i = 0; i < 3; i++) {
+      proxy.handleInput("\x1b");
+      jest.advanceTimersByTime(10);
+    }
+    jest.advanceTimersByTime(50);
+    expect(keypresses).toEqual(["\x1b\x1b\x1b"]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test("a raw Escape cannot become the start of a normal-buffer paste", () => {
+  const { proxy, keypresses, responses } = createRouter();
+  const raw: string[] = [];
+  proxy.handleInput("\x1b", () => (data) => raw.push(data));
+  proxy.handleInput("[200~hello");
+  proxy.handleInput("a");
+  expect(raw).toEqual(["\x1b"]);
+  expect(keypresses.join("")).toBe("[200~helloa");
+  expect(responses).toEqual([]);
+  proxy.dispose();
+});
+
+test("Escape before a paste dismisses normally; an interleaved reply cannot break the actual opener", () => {
+  const { proxy, keypresses, responses } = createRouter();
+  const report = "\x1b[2;7R";
+  const paste = "\x1b[200~\t\x1b[A\x1b[201~";
+  proxy.handleInput("\x1b" + paste);
+  expect(keypresses).toEqual(["\x1b"]);
+  expect(responses.join("")).toBe(paste);
+  responses.length = 0;
+  proxy.expectResponse(6);
+  proxy.handleInput("\x1b");
+  proxy.handleInput(report);
+  proxy.handleInput(paste.slice(1) + "z");
+  expect(keypresses).toEqual(["\x1b", "z"]);
+  expect(responses.join("")).toBe(report + paste);
+  proxy.dispose();
+});
+
+test("a recognized CSI key keeps its remaining deadline across an intervening reply", () => {
+  jest.useFakeTimers();
+  try {
+    const wire: string[] = [];
+    const proxy = new StdioProxy({ writeToPty: (data) => wire.push(data) });
+    proxy.expectResponse(6);
+    proxy.handleInput("\x1b[1;");
+    jest.advanceTimersByTime(65);
+    proxy.handleInput("\x1b[2;7R5A", () => (data) => wire.push(data));
+    expect(wire).toEqual(["\x1b[2;7R", "\x1b[1;5A"]);
+    proxy.dispose();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("an Alt+] chord followed by 1 does not wait a full second without a recent color query", () => {
+  jest.useFakeTimers();
+  const { proxy, keypresses } = createRouter();
+  try {
+    proxy.handleInput("\x1b]1");
+    jest.advanceTimersByTime(60);
+    expect(keypresses).toEqual(["\x1b]", "1"]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test.each(["\x1b[2;7R", "\x1b[?24;65;1R", "\x1b]11;rgb:0/0/0\x07"])("a split unsolicited reply after a cooked Escape is not keyboard input: %j", (report) => {
+  const { proxy, keypresses, responses } = createRouter();
+  proxy.handleInput("\x1b");
+  proxy.handleInput(report.slice(1) + "z");
+  expect(keypresses).toEqual(["z"]);
+  expect(responses).toEqual([]);
+  proxy.dispose();
+});
+
 test("pasted reports and keys stay literal even across split paste markers", () => {
   const wire: string[] = [];
   const keys: string[] = [];
@@ -363,12 +447,11 @@ test("an expired normal report cannot consume a private request, including a slo
   }
 });
 
-test.each(["\x1b[?6n", "\x1b]11;?\x07", "\x1b]10;#010203;?\x1b\\"])("keeps outgoing query %j intact across PTY chunks", (query) => {
+test.each(["\x1b[?6n", "\x1b]11;?\x07", "\x1b]10;#010203;?\x1b\\", "\x1b]11;?\x9c"])("keeps outgoing query %j intact across PTY chunks", (query) => {
   for (let split = 1; split < query.length; split++) {
-    const { proxy } = createRouter();
-    expect(proxy.handleOutput("before" + query.slice(0, split))).toBe("before");
-    expect(proxy.handleOutput(query.slice(split) + "after")).toBe(query + "after");
-    proxy.dispose();
+    const framer = new HostQueryFramer();
+    expect(framer.push("before" + query.slice(0, split))).toBe("before");
+    expect(framer.push(query.slice(split) + "after")).toBe(query + "after");
   }
 });
 
@@ -380,6 +463,21 @@ test.each(["\x1b[2;7R", "\x1b]11;rgb:0/0/0\x07"])("drops unrequested fragmented 
     expect(keypresses).toEqual(["a"]);
     expect(responses).toEqual([]);
     proxy.dispose();
+  }
+});
+
+test.each(["\x1b[24;", "\x1b[?24;"])("an unrequested cursor prefix %j stays out of the editor on a slow split", (prefix) => {
+  jest.useFakeTimers();
+  const { proxy, keypresses, responses } = createRouter();
+  try {
+    proxy.handleInput(prefix);
+    jest.advanceTimersByTime(160);
+    proxy.handleInput("65Rz");
+    expect(keypresses).toEqual(["z"]);
+    expect(responses).toEqual([]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
   }
 });
 

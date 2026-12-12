@@ -55,13 +55,23 @@ export class KeyboardInput {
     else this.#listeners.forEach((listener) => listener(undefined, { sequence: text, name: "escape", ctrl: false, meta: true, shift: false }));
   }
 
-  holds(suffix: string): boolean {
-    return (this.#pending + (this.#prefix?.text ?? "")).endsWith(suffix);
+  get pendingText(): string {
+    return this.#pending + (this.#prefix?.text ?? "");
+  }
+
+  pasteStart(data: string, continued: boolean, route: InputRoute, forward: (text: string) => void): void {
+    if (!continued && this.#prefix) this.#finishPrefix(this.#prefix.text, route);
+    if (this.#prefix) {
+      clearTimeout(this.#prefix.timer);
+      data = this.#prefix.text + data;
+      this.#prefix = undefined;
+    }
+    this.#forward(data, forward);
   }
 
   // The next Escape can be either a second keyboard byte or the start of an out-of-band report.
   awaitEscape(since: number): void {
-    if (this.#prefix?.text === escape && since < this.#prefix.until) {
+    if (this.#prefix && (this.#prefix.text === escape || this.#prefix.text === escape + escape) && since < this.#prefix.until) {
       clearTimeout(this.#prefix.timer);
       this.#prefix.timer = undefined;
     }
@@ -76,16 +86,15 @@ export class KeyboardInput {
   }
 
   // A report may come between Escape and its keyboard suffix. It must not restart the key's clock.
-  holdPrefix(text: string, since: number, route: InputRoute): void {
-    if (this.#prefix && !this.#prefix.timer && text === escape) {
-      text = this.#prefix.text + text;
-      this.#prefix = undefined;
+  holdPrefix(text: string, since: number, route: InputRoute, until = since + escapeTimeout): void {
+    if (this.#prefix) {
+      if (this.#prefix.timer && since >= this.#prefix.until) this.#finishPrefix(this.#prefix.text, route);
+      else {
+        clearTimeout(this.#prefix.timer);
+        text = this.#prefix.text + text;
+        this.#prefix = undefined;
+      }
     }
-    if (this.#prefix || this.#pending) {
-      this.write(text, route);
-      return;
-    }
-    const until = since + escapeTimeout;
     const left = until - performance.now();
     if (left <= 0) this.#finishPrefix(text, route);
     else this.#prefix = { text, until, timer: setTimeout(() => this.#finishPrefix(text, route), left) };

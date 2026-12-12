@@ -5,6 +5,24 @@ import type { IParser } from "@xterm/xterm";
 
 export type TerminalQuery = number | "?6";
 
+// Buffer only short, unfinished query candidates, not arbitrary terminal strings.
+// eslint-disable-next-line no-control-regex
+const partialHostQuery = /\x1b(?:\[\??6?|\](?:1|1[012](?:;[^\x00-\x1f\x7f-\x9f]{0,256}\x1b?)?)?)?$/;
+
+export class HostQueryFramer {
+  #partial = "";
+
+  push(data: string): string {
+    const input = this.#partial + data;
+    this.#partial = input.match(partialHostQuery)?.[0] ?? "";
+    return this.#partial ? input.slice(0, -this.#partial.length) : input;
+  }
+
+  discardPartial(): void {
+    this.#partial = "";
+  }
+}
+
 export const observeTerminalQueries = (parser: IParser, onQuery: (selector: TerminalQuery) => void): void => {
   for (const prefix of ["", "?"]) {
     parser.registerCsiHandler({ prefix, final: "n" }, (params) => {

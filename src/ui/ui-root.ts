@@ -11,7 +11,7 @@ import { endTiming, incrementMetric, startTiming } from "../utils/performance.js
 import type { KeyPressEvent } from "./suggestionManager.js";
 import { BatchScheduler } from "./batchScheduler.js";
 import { SuggestionRenderer } from "./suggestionRenderer.js";
-import { StdioProxy } from "./stdioProxy.js";
+import { responseTimeout, StdioProxy } from "./stdioProxy.js";
 
 const writeOutput = (data: string) => {
   if (data.length === 0) return;
@@ -122,17 +122,18 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   process.stdout.on("resize", handleResize);
   term.onExit(async ({ exitCode }) => {
     exited = true;
+    const deadline = performance.now() + 2 * responseTimeout;
     suggestions.invalidate();
     renderer.dispose();
     process.stdout.removeListener("resize", handleResize);
     // Let xterm register requests from the final PTY write before waiting for their replies.
-    await term.flushOutput();
-    await stdio.waitForResponses();
+    const unparsed = await term.flushOutput(deadline - responseTimeout);
+    await stdio.waitForResponses(deadline, unparsed ? performance.now() + responseTimeout : 0);
     process.stdin.removeListener("data", handleInput);
     writeOutput(stdio.dispose());
     if (process.stdin.isTTY && !stdinStartedInRawMode) process.stdin.setRawMode(false);
-    process.stdout.write(resetToInitialState);
-    process.exit(exitCode);
+    process.stdin.pause();
+    process.stdout.write(resetToInitialState, () => process.exit(exitCode));
   });
 
   suggestions.initialize();

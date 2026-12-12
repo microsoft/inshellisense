@@ -22,10 +22,12 @@ afterAll(async () => fs.rm(home, { recursive: true, force: true }));
 check_colors() {
   local mode=$(stty -g) fg bg
   stty -icanon -echo
-  printf '\\e]10;?;?\\a'
-  IFS= read -rt 3 -d $'\\a' fg && IFS= read -rt 3 -d $'\\a' bg
+  printf '\\e]10;?;?\\e'
+  sleep 1.1
+  printf '\\\\'
+  IFS= read -rt 3 -d $'\\\\' fg && IFS= read -rt 3 -d $'\\\\' bg
   stty "$mode"
-  [[ $fg == $'\\e]10;rgb:1212/3434/5656' && $bg == $'\\e]11;rgb:6565/4343/2121' ]] && echo HOST-COLORS-OK
+  [[ $fg == $'\\e]10;rgb:1212/3434/5656\\e' && $bg == $'\\e]11;rgb:6565/4343/2121\\e' ]] && echo HOST-COLORS-OK
 }
 `,
   );

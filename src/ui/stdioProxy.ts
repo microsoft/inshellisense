@@ -8,18 +8,19 @@ import type { KeyPressEvent } from "./suggestionManager.js";
 import { escapeTimeout, KeyboardInput, type InputRoute } from "./keyboardInput.js";
 import type { TerminalQuery } from "../isterm/terminalQueries.js";
 
-const RESPONSE_TIMEOUT = 1_000;
+export const responseTimeout = 1_000;
 const pasteStart = "\x1b[200~";
 const pasteEnd = "\x1b[201~";
+const markerSuffix = (data: string, marker: string): string => {
+  const esc = data.lastIndexOf("\x1b");
+  return esc >= 0 && esc >= data.length - marker.length && marker.startsWith(data.slice(esc)) ? data.slice(esc) : "";
+};
 
 // eslint-disable-next-line no-control-regex
 const terminalReport = /\x1b(?:\[(?:(\?)\d+;\d+(?:;\d+)?|\d+;\d+)R|\](1[012]);rgb:[\da-fA-F]{1,4}\/[\da-fA-F]{1,4}\/[\da-fA-F]{1,4}(?:\x07|\x1b\\))/g;
 // A possible trailing report, including a split ESC \ terminator. Never buffer arbitrary OSC payloads.
 // eslint-disable-next-line no-control-regex
 const partialReport = /\x1b(?:\[\??[\d;]{0,20}|\](?:1|1[012](?:;[\da-fgr:/]{0,18}\x1b?)?)?)?$/i;
-// Keep short, unfinished host queries together so a suggestion repaint cannot bisect them.
-// eslint-disable-next-line no-control-regex
-const partialHostQuery = /\x1b(?:\[\??6?|\](?:1|1[012](?:;[^\x00-\x1f\x7f]{0,256}\x1b?)?)?)$/;
 // blocks win32 input mode, the kitty keyboard protocol and xterm modifyOtherKeys from upgrading input & breaking node's readline
 // eslint-disable-next-line no-control-regex
 const keyEncodingUpgrade = new RegExp("\\u001B\\[(?:\\?9001([hl])|\\?u|[=><][\\d;]*u|>[\\d;]*m)", "g");
@@ -63,6 +64,7 @@ export class StdioProxy {
   readonly #writeToPty: (data: string) => void;
   readonly #onWin32InputMode: (enabled: boolean) => void;
   readonly #queries = new Map<TerminalQuery, number[]>();
+  #lastColorQuery = -Infinity;
   readonly #drainWaiters = new Set<() => void>();
   #fragment?: Fragment;
   #pasting = false;
@@ -81,6 +83,7 @@ export class StdioProxy {
 
   expectResponse(selector: TerminalQuery): void {
     const now = performance.now();
+    if (typeof selector === "number" && selector >= 10) this.#lastColorQuery = now;
     const requests = this.#requests(selector, this.#fragment?.since ?? now) ?? [];
     requests.push(now);
     this.#queries.set(selector, requests);
@@ -88,8 +91,8 @@ export class StdioProxy {
 
   #requests(selector: TerminalQuery, at: number): number[] | undefined {
     const requests = this.#queries.get(selector);
-    if (requests?.length && requests[0] + RESPONSE_TIMEOUT <= at) {
-      const live = requests.findIndex((issued) => issued + RESPONSE_TIMEOUT > at);
+    if (requests?.length && requests[0] + responseTimeout <= at) {
+      const live = requests.findIndex((issued) => issued + responseTimeout > at);
       requests.splice(0, live < 0 ? requests.length : live);
     }
     return requests;
@@ -100,13 +103,11 @@ export class StdioProxy {
     return requests?.length && requests[0] <= since ? requests : undefined;
   }
 
-  async waitForResponses(): Promise<void> {
-    // At most one request lifetime plus one in-flight fragment, even if stdin remains busy.
-    const limit = performance.now() + 2 * RESPONSE_TIMEOUT;
+  async waitForResponses(limit = performance.now() + 2 * responseTimeout, unparsedUntil = 0): Promise<void> {
     for (;;) {
-      const deadlines = Array.from(this.#queries.values(), (queue) => (queue.length ? queue[queue.length - 1] + RESPONSE_TIMEOUT : 0));
+      const deadlines = Array.from(this.#queries.values(), (queue) => (queue.length ? queue[queue.length - 1] + responseTimeout : 0));
       const replyUntil = this.#fragment?.eligible.length ? this.#fragment.until : 0;
-      const until = Math.min(limit, Math.max(replyUntil, ...deadlines));
+      const until = Math.min(limit, Math.max(unparsedUntil, replyUntil, ...deadlines));
       const wait = until - performance.now();
       if (wait <= 0) return;
       await new Promise<void>((resolve) => {
@@ -125,40 +126,35 @@ export class StdioProxy {
     const decoded = Buffer.isBuffer(data) ? this.#decoder.write(data) : this.#decoder.end() + data;
     if (!Buffer.isBuffer(data)) this.#decoder = new StringDecoder("utf8");
     if (decoded.length === 0) return;
-    this.#routePaste(decoded, route);
+    this.#routeInput(decoded, route);
     this.#drainWaiters.forEach((wake) => wake());
   }
 
-  #routePaste(data: string, route: InputRoute): void {
+  // Only keyboard bytes enter this stream; an out-of-band reply cannot interrupt a paste delimiter.
+  #writeInput(data: string, route: InputRoute): void {
     while (data) {
-      if (
-        !this.#pasting &&
-        this.#markerTail &&
-        !this.#fragment?.text.endsWith(this.#markerTail) &&
-        !this.#keys.holds(this.#markerTail) &&
-        performance.now() >= this.#rawMarkerUntil
-      ) {
-        this.#markerTail = "";
-      }
       const marker = this.#pasting ? pasteEnd : pasteStart;
-      const combined = this.#markerTail + data;
+      const raw = route();
+      const tail = this.#pasting
+        ? this.#markerTail
+        : markerSuffix(this.#keys.pendingText, marker) || (raw && performance.now() < this.#rawMarkerUntil ? this.#markerTail : "");
+      const combined = tail + data;
       const start = combined.indexOf(marker);
-      const end = start < 0 ? data.length : start + marker.length - this.#markerTail.length;
+      const end = start < 0 ? data.length : start + marker.length - tail.length;
       const part = data.slice(0, end);
       if (this.#pasting) this.#writeToPty(part);
-      else if (start < 0) this.#routeInput(part, route);
+      else if (start < 0) this.#keys.write(part, route);
       else {
-        const before = Math.max(0, start - this.#markerTail.length);
-        if (before) this.#routeInput(part.slice(0, before), route);
-        this.#routeInput(part.slice(before), () => this.#writeToPty);
+        const before = Math.max(0, start - tail.length);
+        this.#keys.write(part.slice(0, before), route);
+        this.#keys.pasteStart(part.slice(before), start < tail.length, route, this.#writeToPty);
       }
       if (start >= 0) {
         this.#pasting = !this.#pasting;
         this.#markerTail = "";
       } else {
-        const esc = combined.lastIndexOf("\x1b");
-        this.#markerTail = esc >= combined.length - marker.length && esc >= 0 && marker.startsWith(combined.slice(esc)) ? combined.slice(esc) : "";
-        this.#rawMarkerUntil = this.#markerTail && !this.#pasting && route() ? performance.now() + escapeTimeout : 0;
+        this.#markerTail = this.#pasting || raw ? markerSuffix(combined, marker) : "";
+        this.#rawMarkerUntil = raw ? performance.now() + escapeTimeout : 0;
       }
       data = data.slice(end);
     }
@@ -167,8 +163,6 @@ export class StdioProxy {
   handleOutput(data: string): string {
     const input = this.#pendingOutput + data;
     this.#pendingOutput = getPartialKeyEncodingUpgrade(input);
-    const query = input.match(partialHostQuery)?.[0];
-    if (query && query.length > this.#pendingOutput.length) this.#pendingOutput = query;
     const completeInput = this.#pendingOutput.length === 0 ? input : input.slice(0, -this.#pendingOutput.length);
 
     return replaceBareLineFeeds(
@@ -196,15 +190,20 @@ export class StdioProxy {
     clearTimeout(held?.timer);
     this.#fragment = undefined;
     if (held && (held.text === "\x1b" || held.text.startsWith("\x1b[")) && data.startsWith("\x1b")) {
-      this.#keys.holdPrefix(held.text, held.since, route);
+      this.#keys.holdPrefix(held.text, held.since, route, held.until);
       held = undefined;
     }
     const input = (held?.text ?? "") + data;
-    if (!input.includes("\x1b")) return this.#keys.write(input, route);
+    if (!input.includes("\x1b")) return this.#writeInput(input, route);
     const now = performance.now();
     let start = 0;
     for (const match of input.matchAll(terminalReport)) {
-      this.#keys.write(input.slice(start, match.index), route);
+      this.#writeInput(input.slice(start, match.index), route);
+      start = match.index! + match[0].length;
+      if (this.#pasting) {
+        this.#writeInput(match[0], route);
+        continue;
+      }
       const selector = match[2] ? Number(match[2]) : match[1] ? "?6" : 6;
       // A split reply can finish after the request expires if its first bytes arrived in time.
       const continued = match.index === 0 && held;
@@ -214,11 +213,12 @@ export class StdioProxy {
         pending.shift();
         this.#writeToPty(match[0]);
       }
-      start = match.index! + match[0].length;
     }
     const rest = input.slice(start);
     const partial = rest.match(partialReport)?.[0];
-    if (!partial) return this.#keys.write(rest, route);
+    if (!partial) return this.#writeInput(rest, route);
+    this.#writeInput(rest.slice(0, -partial.length), route);
+    if (this.#pasting) return this.#writeInput(partial, route);
     const continued = partial === input && held;
     const since = continued ? continued.since : now;
     const eligible = (continued ? continued.eligible : [...this.#queries.keys()]).filter((selector) => {
@@ -226,17 +226,19 @@ export class StdioProxy {
       const prefix = selector === 6 ? "\x1b[" : selector === "?6" ? "\x1b[?" : `\x1b]${selector};`;
       return (prefix.startsWith(partial) || partial.startsWith(prefix)) && this.#eligible(selector, since);
     });
-    if (!eligible.length && !partial.startsWith("\x1b[") && !partial.startsWith("\x1b]1")) return this.#keys.write(rest, route);
+    if (!eligible.length && !partial.startsWith("\x1b[") && !partial.startsWith("\x1b]1") && (partial !== "\x1b" || route()))
+      return this.#writeInput(partial, route);
     const color = partial.startsWith("\x1b]") && partial.includes(";");
-    const until = since + (partial.startsWith("\x1b]1") || (eligible.length && partial.length > 2) ? RESPONSE_TIMEOUT : escapeTimeout);
+    // Once parameters arrive it can be a split report, even if its query has already expired.
+    const ambiguousAltBracket = partial === "\x1b]1" && since - this.#lastColorQuery > 2 * responseTimeout;
+    const until = since + (partial.length > 2 && !ambiguousAltBracket ? responseTimeout : escapeTimeout);
     const timer = setTimeout(() => {
       this.#fragment = undefined;
       if (partial === "\x1b") this.#keys.holdPrefix(partial, since, route);
-      else if (!color) this.#keys.write(partial, route);
+      else if (!color) this.#writeInput(partial, route);
       this.#drainWaiters.forEach((wake) => wake());
     }, until - now);
     this.#fragment = { text: partial, since, eligible, until, timer };
-    this.#keys.write(rest.slice(0, -partial.length), route);
     if (partial === "\x1b") this.#keys.awaitEscape(since);
     else this.#keys.resume(route);
   }
