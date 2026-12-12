@@ -438,7 +438,7 @@ const convertToPtyTarget = async (shell: Shell, underTest: boolean, login: boole
 
   switch (shell) {
     case Shell.Bash:
-      shellArgs = login ? ["--login", "--noprofile", "--posix"] : ["--init-file", path.join(shellResourcesPath, "shellIntegration.bash")];
+      shellArgs = login ? ["--login", "--noprofile"] : ["--init-file", path.join(shellResourcesPath, "shellIntegration.bash")];
       break;
     case Shell.Powershell:
     case Shell.Pwsh:
@@ -496,12 +496,10 @@ const convertToPtyEnv = (shell: Shell, underTest: boolean, login: boolean) => {
   switch (shell) {
     case Shell.Bash:
       if (login) {
-        if (process.env.ENV !== undefined) env.ISTERM_USER_ENV = process.env.ENV;
+        if (env.PROMPT_COMMAND !== undefined) env.ISTERM_USER_PROMPT_COMMAND = env.PROMPT_COMMAND;
         env.ISTERM_BASH_INIT = path.join(shellResourcesPath, "shellIntegration.bash").split(path.sep).join("/");
-        // Bash expands ENV; expand a variable rather than evaluating the installation path.
-        env.ENV = "${ISTERM_BASH_INIT}";
-        const posix = env.POSIXLY_CORRECT != null || env.POSIX_PEDANTIC != null || env.SHELLOPTS?.split(":").includes("posix");
-        env.ISTERM_BASH_MODE = posix ? "posix" : env.BASHOPTS?.split(":").includes("inherit_errexit") ? "inherit_errexit" : "bash";
+        // Login Bash ignores --init-file. Run the integration once, before the first prompt instead.
+        env.PROMPT_COMMAND = '. "$ISTERM_BASH_INIT"';
       }
       break;
     case Shell.Cmd: {
