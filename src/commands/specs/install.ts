@@ -29,7 +29,7 @@ export const installSpecPack = async (name: OptionalSpec, release: SpecPackRelea
     const unpacked = path.join(temp, "unpacked");
     await fs.writeFile(archive, bytes);
     await fs.mkdir(unpacked);
-    await promisify(execFile)("tar", ["-xzf", archive, "-C", unpacked]);
+    await promisify(execFile)("tar", ["-xzf", "pack.tgz", "-C", "unpacked"], { cwd: temp });
     if (!existsSync(destination)) {
       await fs.rename(unpacked, destination).catch((error) => {
         if (!existsSync(destination)) throw error;

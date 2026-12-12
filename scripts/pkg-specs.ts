@@ -36,7 +36,7 @@ for (const name of optionalSpecs) {
     await fs.writeFile(path.join(stage, "index.js"), `export default ["${name}"];\nexport const diffVersionedCompletions = [];\n`);
     await fs.writeFile(path.join(stage, "package.json"), JSON.stringify({ type: "module" }));
     const archive = path.join(output, `${name}-spec.tgz`);
-    execFileSync("tar", ["-czf", archive, "-C", stage, "."]);
+    execFileSync("tar", ["-czf", path.basename(archive), "-C", stage, "."], { cwd: output });
     hashes[name] = createHash("sha256").update(await fs.readFile(archive)).digest("hex");
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
