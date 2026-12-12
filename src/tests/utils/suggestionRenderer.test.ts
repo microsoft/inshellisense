@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import ansi from "ansi-escapes";
+import { jest } from "@jest/globals";
 
 import type { ISTerm } from "../../isterm/pty.js";
 import * as dec from "../../utils/dec.js";
@@ -30,6 +31,8 @@ const createRenderer = (writeOutput: (data: string) => void) => {
     getCursorState: () => ({ cursorX: 1, cursorY: 0, remainingLines: 28, hidden: false, shift: 0 }),
     getPatch: () => "patch",
     isAlternateBuffer: () => false,
+    resize: () => {},
+    getViewportPatch: () => "viewport",
   } as unknown as ISTerm;
   const suggestions = {
     render: () => [{ startX: 1, length: 5, data: "item" }],
@@ -38,6 +41,21 @@ const createRenderer = (writeOutput: (data: string) => void) => {
 
   return new SuggestionRenderer(term, suggestions, writeOutput);
 };
+
+test("disposing during a resize leaves final terminal output untouched", () => {
+  jest.useFakeTimers();
+  try {
+    const output: string[] = [];
+    const renderer = createRenderer((data) => output.push(data));
+    renderer.resize(73, 21);
+    renderer.dispose();
+    output.push("final output");
+    jest.advanceTimersByTime(200);
+    expect(output).toEqual(["final output"]);
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
 test("uses ANSI cursor position sequences by default", async () => {
   delete process.env.TERMINAL_EMULATOR;

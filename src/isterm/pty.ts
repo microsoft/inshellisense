@@ -20,6 +20,7 @@ interface ICellData extends IBufferCell {
   hasExtendedAttrs(): number;
 }
 import { CommandManager, CommandState } from "./commandManager.js";
+import { observeTerminalQueries, type TerminalQuery } from "./terminalQueries.js";
 import log from "../utils/log.js";
 import { gitBashPath } from "../utils/shell.js";
 import styles from "ansi-styles";
@@ -32,7 +33,6 @@ import { endTiming, startTiming } from "../utils/performance.js";
 const ISTermOnDataEvent = "data";
 const ISTermOnBufferChangeEvent = "bufferChange";
 type BufferType = "active" | "normal";
-export type TerminalQuery = number | "?6";
 
 type ISTermOptions = {
   env?: { [key: string]: string | undefined };
@@ -91,21 +91,7 @@ export class ISTerm implements IPty {
     this.#term = new xterm.Terminal({ allowProposedApi: true, rows, cols });
     this.#term.loadAddon(unicode11Addon);
     this.#term.unicode.activeVersion = "11";
-    for (const prefix of ["", "?"]) {
-      this.#term.parser.registerCsiHandler({ prefix, final: "n" }, (params) => {
-        if (params[0] === 6) onTerminalQuery?.(prefix === "?" ? "?6" : 6);
-        return false;
-      });
-    }
-    for (const color of [10, 11, 12]) {
-      this.#term.parser.registerOscHandler(color, (payload) => {
-        // OSC 10;?;? requests both foreground (10) and background (11).
-        payload.split(";", 13 - color).forEach((value, i) => {
-          if (value === "?") onTerminalQuery?.(color + i);
-        });
-        return false;
-      });
-    }
+    if (onTerminalQuery) observeTerminalQueries(this.#term.parser, onTerminalQuery);
 
     this.#ptyEmitter = new EventEmitter();
     this.#term.parser.registerOscHandler(IsTermOscPs, (data) => this._handleIsSequence(data));

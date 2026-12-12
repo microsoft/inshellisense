@@ -13,7 +13,7 @@ export class KeyboardInput {
   readonly #listeners: ((...event: KeyPressEvent) => void)[] = [];
   #pending = "";
   #stream = this.#createStream();
-  #escape?: { until: number; timer: NodeJS.Timeout };
+  #prefix?: { text: string; until: number; timer?: NodeJS.Timeout };
 
   onKeypress(listener: (...event: KeyPressEvent) => void): void {
     this.#listeners.push(listener);
@@ -46,35 +46,59 @@ export class KeyboardInput {
     forward(data);
   }
 
-  #finishEscape(route: InputRoute): void {
-    clearTimeout(this.#escape?.timer);
-    this.#escape = undefined;
+  #finishPrefix(text: string, route: InputRoute): void {
+    clearTimeout(this.#prefix?.timer);
+    this.#prefix = undefined;
     const forward = route();
-    if (forward) this.#forward(escape, forward);
-    else if (this.#pending) this.#readline(escape);
-    else this.#listeners.forEach((listener) => listener(undefined, { sequence: escape, name: "escape", ctrl: false, meta: true, shift: false }));
+    if (forward) this.#forward(text, forward);
+    else if ((text !== escape && text !== escape + escape) || this.#pending) this.#readline(text);
+    else this.#listeners.forEach((listener) => listener(undefined, { sequence: text, name: "escape", ctrl: false, meta: true, shift: false }));
+  }
+
+  holds(suffix: string): boolean {
+    return (this.#pending + (this.#prefix?.text ?? "")).endsWith(suffix);
+  }
+
+  // The next Escape can be either a second keyboard byte or the start of an out-of-band report.
+  awaitEscape(since: number): void {
+    if (this.#prefix?.text === escape && since < this.#prefix.until) {
+      clearTimeout(this.#prefix.timer);
+      this.#prefix.timer = undefined;
+    }
+  }
+
+  resume(route: InputRoute): void {
+    const prefix = this.#prefix;
+    if (prefix && !prefix.timer) {
+      this.#prefix = undefined;
+      this.holdPrefix(prefix.text, prefix.until - escapeTimeout, route);
+    }
   }
 
   // A report may come between Escape and its keyboard suffix. It must not restart the key's clock.
-  holdEscape(since: number, route: InputRoute): void {
-    if (this.#escape || this.#pending) {
-      this.write(escape, route);
+  holdPrefix(text: string, since: number, route: InputRoute): void {
+    if (this.#prefix && !this.#prefix.timer && text === escape) {
+      text = this.#prefix.text + text;
+      this.#prefix = undefined;
+    }
+    if (this.#prefix || this.#pending) {
+      this.write(text, route);
       return;
     }
     const until = since + escapeTimeout;
     const left = until - performance.now();
-    if (left <= 0) this.#finishEscape(route);
-    else this.#escape = { until, timer: setTimeout(() => this.#finishEscape(route), left) };
+    if (left <= 0) this.#finishPrefix(text, route);
+    else this.#prefix = { text, until, timer: setTimeout(() => this.#finishPrefix(text, route), left) };
   }
 
   write(data: string, route: InputRoute): void {
     if (!data) return;
-    if (this.#escape) {
-      if (performance.now() >= this.#escape.until) this.#finishEscape(route);
+    if (this.#prefix) {
+      if (this.#prefix.timer && performance.now() >= this.#prefix.until) this.#finishPrefix(this.#prefix.text, route);
       else {
-        clearTimeout(this.#escape.timer);
-        this.#escape = undefined;
-        data = escape + data;
+        clearTimeout(this.#prefix.timer);
+        data = this.#prefix.text + data;
+        this.#prefix = undefined;
       }
     }
     const forward = route();
@@ -82,12 +106,12 @@ export class KeyboardInput {
     if (!data.endsWith(escape)) return this.#readline(data);
     this.#readline(data.slice(0, -1));
     if (this.#pending) this.#readline(escape);
-    else this.holdEscape(performance.now(), route);
+    else this.holdPrefix(escape, performance.now(), route);
   }
 
   dispose(): void {
-    clearTimeout(this.#escape?.timer);
-    this.#escape = undefined;
+    clearTimeout(this.#prefix?.timer);
+    this.#prefix = undefined;
     this.#stream.removeAllListeners("keypress");
     this.#stream.destroy();
     this.#pending = "";

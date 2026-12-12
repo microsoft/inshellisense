@@ -3,6 +3,8 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import { jest } from "@jest/globals";
+import xterm from "@xterm/headless";
+import { observeTerminalQueries } from "../../isterm/terminalQueries.js";
 
 import { disableWin32InputMode, enableWin32InputMode, index } from "../../utils/ansi.js";
 import { StdioProxy } from "../../ui/stdioProxy.js";
@@ -133,14 +135,19 @@ test("handles cursor-position reports split across chunks", () => {
   expect(keypresses).toEqual([]);
 });
 
-test("consumes private cursor-position reports", () => {
+test("the PTY output parser registers private cursor-position requests separately", async () => {
   const { keypresses, responses, proxy } = createRouter();
-
-  proxy.expectResponse("?6");
-  proxy.handleInput(Buffer.from("\u001B[?2;7R"));
-
-  expect(responses).toEqual(["\u001B[?2;7R"]);
-  expect(keypresses).toEqual([]);
+  const term = new xterm.Terminal({ allowProposedApi: true });
+  try {
+    observeTerminalQueries(term.parser, (selector) => proxy.expectResponse(selector));
+    await new Promise<void>((done) => term.write("\x1b[?6n", done));
+    proxy.handleInput("\x1b[2;7R\x1b[?2;7R");
+    expect(responses).toEqual(["\x1b[?2;7R"]);
+    expect(keypresses).toEqual([]);
+  } finally {
+    term.dispose();
+    proxy.dispose();
+  }
 });
 
 test("keeps regular CSI key sequences in readline", () => {
@@ -193,16 +200,20 @@ test.each([false, true])("releases Escape once on the current route (raw: %s)", 
 });
 
 test.each([true, false])("a report does not split a pending arrow key on entering the raw route (query first: %s)", (queryFirst) => {
-  const { proxy, keypresses, responses } = createRouter();
-  const raw: string[] = [];
-  if (queryFirst) proxy.expectResponse(6);
-  proxy.handleInput("a\x1b");
-  if (!queryFirst) proxy.expectResponse(6);
-  proxy.handleInput("\x1b[2;7R[A", () => (data) => raw.push(data));
-  expect(raw).toEqual(["\x1b[A"]);
-  expect(keypresses).toEqual(["a"]);
-  expect(responses).toEqual(["\x1b[2;7R"]);
-  proxy.dispose();
+  const reply = "\x1b[2;7R";
+  for (const arrow of ["\x1b[A", "\x1b[1;5A"]) {
+    for (let split = 1; split < arrow.length; split++) {
+      const wire: string[] = [];
+      const proxy = new StdioProxy({ writeToPty: (data) => wire.push(data) });
+      proxy.onKeypress((_value, key) => wire.push(key.sequence));
+      if (queryFirst) proxy.expectResponse(6);
+      proxy.handleInput("a" + arrow.slice(0, split));
+      if (!queryFirst) proxy.expectResponse(6);
+      proxy.handleInput(reply + arrow.slice(split), () => (data) => wire.push(data));
+      expect(wire).toEqual(["a", reply, arrow]);
+      proxy.dispose();
+    }
+  }
 });
 
 test("a report arriving during the Escape window does not restart the keyboard deadline", () => {
@@ -213,7 +224,10 @@ test("a report arriving during the Escape window does not restart the keyboard d
     proxy.handleInput("\x1b");
     jest.advanceTimersByTime(35);
     proxy.handleInput("\x1b[2;7R");
-    jest.advanceTimersByTime(30);
+    expect(keypresses).toEqual([]);
+    jest.advanceTimersByTime(15);
+    expect(keypresses).toEqual(["\x1b"]);
+    jest.advanceTimersByTime(15);
     proxy.handleInput("a");
     expect(keypresses).toEqual(["\x1b", "a"]);
     expect(responses).toEqual(["\x1b[2;7R"]);
@@ -239,31 +253,90 @@ test("an older partial keyboard sequence sees Escape before the next key", () =>
   }
 });
 
+test.each([0, 10])("two Escapes form one Meta-Escape despite a pending query (gap %d ms)", (gap) => {
+  jest.useFakeTimers();
+  const { proxy, keypresses } = createRouter();
+  try {
+    proxy.expectResponse(6);
+    if (gap) {
+      proxy.handleInput("\x1b");
+      jest.advanceTimersByTime(gap);
+      proxy.handleInput("\x1b");
+    } else {
+      proxy.handleInput("\x1b\x1b");
+    }
+    jest.advanceTimersByTime(50);
+    expect(keypresses).toEqual(["\x1b\x1b"]);
+    proxy.handleInput("a");
+    expect(keypresses).toEqual(["\x1b\x1b", "a"]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test("an already-dispatched Escape cannot start a paste later", () => {
+  jest.useFakeTimers();
+  const { proxy, keypresses, responses } = createRouter();
+  try {
+    proxy.handleInput("\x1b");
+    jest.advanceTimersByTime(80);
+    proxy.handleInput("[200~hello");
+    proxy.handleInput("a");
+    expect(keypresses.join("")).toBe("\x1b[200~helloa");
+    expect(responses).toEqual([]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
 test("pasted reports and keys stay literal even across split paste markers", () => {
   const wire: string[] = [];
+  const keys: string[] = [];
   const proxy = new StdioProxy({ writeToPty: (data) => wire.push(data) });
   const report = "\x1b]11;rgb:0/0/0\x07";
   const paste = `\x1b[200~hello${report}\x1b[A\t\x1b[201~`;
-  proxy.onKeypress((_value, key) => wire.push(key.sequence));
+  proxy.onKeypress((_value, key) => {
+    keys.push(key.sequence);
+    wire.push(key.sequence);
+  });
   proxy.expectResponse(11);
   for (const byte of paste) proxy.handleInput(byte);
-  proxy.handleInput(report);
-  expect(wire.join("")).toBe(paste + report);
-  expect(wire).not.toContain("\x1b[A"); // sent as literal paste bytes, not a decoded arrow key
+  expect(keys).toEqual([]);
+  proxy.handleInput("\t" + report + report);
+  expect(keys.at(-1)).toBe("\t");
+  expect(wire.join("")).toBe(paste + "\t" + report);
   proxy.dispose();
 });
 
-test("a stale fragmented reply cannot consume a request issued after its first byte", () => {
+test("a reply already underway cannot claim a later request in the same clock tick", () => {
   jest.useFakeTimers();
   const { proxy, responses } = createRouter();
   try {
+    proxy.handleInput("\x1b]11;rgb:0/");
+    proxy.expectResponse(11);
+    proxy.handleInput("0/0\x07\x1b]11;rgb:1/1/1\x07");
+    expect(responses).toEqual(["\x1b]11;rgb:1/1/1\x07"]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test.each([3, 4, 5, 12])("a stale reply split at %s cannot consume a future request or become typed input", (split) => {
+  jest.useFakeTimers();
+  const { proxy, responses, keypresses } = createRouter();
+  try {
+    const old = "\x1b]11;rgb:1111/1111/1111\x07";
     proxy.expectResponse(11);
     jest.advanceTimersByTime(1150);
-    proxy.handleInput("\x1b]11;rgb:1111/");
+    proxy.handleInput(old.slice(0, split));
     jest.advanceTimersByTime(270);
     proxy.expectResponse(11);
-    proxy.handleInput("1111/1111\x07\x1b]11;rgb:2222/2222/2222\x07");
+    proxy.handleInput(old.slice(split) + "\x1b]11;rgb:2222/2222/2222\x07");
     expect(responses).toEqual(["\x1b]11;rgb:2222/2222/2222\x07"]);
+    expect(keypresses).toEqual([]);
   } finally {
     proxy.dispose();
     jest.useRealTimers();
