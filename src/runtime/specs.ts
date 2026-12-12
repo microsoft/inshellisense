@@ -13,7 +13,7 @@ import { CommandToken } from "./parser.js";
 import { buildExecuteShellCommand } from "./utils.js";
 import { getConfig } from "../utils/config.js";
 import log from "../utils/log.js";
-import { specPacksPath, specResourcesPath } from "../utils/constants.js";
+import { cloudSpecResourcesPath, specResourcesPath } from "../utils/constants.js";
 import { installedPackPath, isOptionalSpec, optionalSpecs } from "../utils/optionalSpecs.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- recursive type, setting as any
@@ -90,7 +90,7 @@ const lazyLoadSpecLocation = async (location: Fig.SpecLocation, signal?: AbortSi
 };
 
 export const loadLocalSpecsSet = async () => {
-  const installed = existsSync(specPacksPath) ? await Promise.all(optionalSpecs.map((name) => installedPackPath(specPacksPath, name))) : [];
+  const installed = existsSync(cloudSpecResourcesPath) ? await Promise.all(optionalSpecs.map((name) => installedPackPath(cloudSpecResourcesPath, name))) : [];
   // Explicit local specs override managed packs.
   for (const specPath of [...installed, ...getConfig().specs.path]) {
     if (!specPath) continue;

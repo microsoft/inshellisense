@@ -195,7 +195,7 @@ boxBorderStyle = "rounded"
 
 ## Optional Specs
 
-Install large specs from the matching GitHub release with `is specs install <name>` (`aws`, `az`, or `gcloud`). Restart your session to use them.
+Install large specs from the matching GitHub release with `is specs install <name>` (`aws`, `az`, or `gcloud`). They go in `cloud-spec` beside the bundled `spec` directory. Restart your session to use them.
 
 ## Contributing
 

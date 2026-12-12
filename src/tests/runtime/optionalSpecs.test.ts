@@ -10,10 +10,10 @@ import path from "node:path";
 import type { SpecPackRelease } from "../../utils/optionalSpecs.js";
 
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), "is-spec-test-"));
-const packs = path.join(temp, "packs");
 const assets = path.join(temp, "assets");
 const constants = await import("../../utils/constants.js");
-jest.unstable_mockModule("../../utils/constants.js", () => ({ ...constants, specPacksPath: packs, specResourcesPath: path.join(temp, "built-in") }));
+const resources = constants.getResourcePaths(temp);
+jest.unstable_mockModule("../../utils/constants.js", () => ({ ...constants, cloudSpecResourcesPath: resources.cloudSpec, specResourcesPath: resources.spec }));
 const { installSpecPack } = await import("../../commands/specs/install.js");
 const { getSpecNames, loadLocalSpecsSet } = await import("../../runtime/specs.js");
 const { getSuggestions } = await import("../../runtime/runtime.js");
@@ -36,10 +36,11 @@ test.each([
   const asset = await fs.readFile(path.join(assets, `${name}-spec.tgz`));
   const download = jest.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(new Uint8Array(asset)));
 
-  await installSpecPack(name, release, packs);
+  await installSpecPack(name, release);
+  expect(await fs.readFile(path.join(temp, "cloud-spec", name, "current"), "utf8")).toBe(release.hashes[name]);
   expect(download).toHaveBeenCalledWith(`https://github.com/microsoft/inshellisense/releases/download/${release.tag}/${name}-spec.tgz`);
   download.mockRejectedValue(new Error("offline"));
-  await installSpecPack(name, release, packs);
+  await installSpecPack(name, release);
   await loadLocalSpecsSet();
   expect(getSpecNames()).toContain(name);
   const result = await getSuggestions(command, temp, Shell.Bash);
