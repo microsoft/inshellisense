@@ -7,6 +7,7 @@ import fsAsync from "node:fs/promises";
 import fs from "node:fs";
 import { allResourcesPath, getResourcePaths, versionResourcePath } from "./constants.js";
 import { getVersion } from "./version.js";
+import { isOptionalSpec } from "./optionalSpecs.js";
 
 const ASSET_PATH_SEP = "____";
 
@@ -89,7 +90,7 @@ const unpackSpecs = async (resources: ResourcePaths): Promise<void> => {
     const files = entries
       .filter((f) => {
         const fullPath = path.join(autocompleteSpecFolderPath, f.toString());
-        return fs.statSync(fullPath).isFile();
+        return !isOptionalSpec(f.toString()) && fs.statSync(fullPath).isFile();
       })
       .map((f) => f.toString());
 

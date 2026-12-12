@@ -7,22 +7,25 @@ import figSpecList, {
   // @ts-ignore
 } from "@withfig/autocomplete/build/index.js";
 import path from "node:path";
+import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { CommandToken } from "./parser.js";
 import { buildExecuteShellCommand } from "./utils.js";
 import { getConfig } from "../utils/config.js";
 import log from "../utils/log.js";
-import { specResourcesPath } from "../utils/constants.js";
+import { optionalSpecResourcesPath, specResourcesPath } from "../utils/constants.js";
+import { installedPackPath, isOptionalSpec, optionalSpecs } from "../utils/optionalSpecs.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- recursive type, setting as any
 const specSet: any = {};
 let specNames: string[] = [];
-const ignoredSpecs = ["gcloud", "az", "aws"];
-const speclist = figSpecList.filter((spec: string) => !ignoredSpecs.some((name) => spec === name || spec.startsWith(name + "/")));
-const versionedSpeclist = figVersionedSpeclist.filter((spec: string) => !ignoredSpecs.some((name) => spec.startsWith(name)));
+const speclist = figSpecList.filter((spec: string) => !isOptionalSpec(spec));
+const versionedSpeclist = figVersionedSpeclist.filter((spec: string) => !isOptionalSpec(spec));
+const specRoots = new Map<string, string>();
 
 function loadSpecsSet(speclist: string[], versionedSpeclist: string[], specsPath: string) {
   speclist.forEach((s) => {
+    if (!s.includes("/")) specRoots.set(s, specsPath);
     let activeSet = specSet;
     const specRoutes = s.split("/");
     specRoutes.forEach((route, idx) => {
@@ -74,7 +77,9 @@ export const loadSpec = async (cmd: CommandToken[], signal?: AbortSignal): Promi
 // this load spec function should only be used for `loadSpec` on the fly as it is cacheless
 const lazyLoadSpec = async (key: string, signal?: AbortSignal): Promise<Fig.Spec | undefined> => {
   signal?.throwIfAborted();
-  const specPath = path.join(specResourcesPath, `${key}.js`);
+  const directory = specRoots.get(key.split("/", 1)[0]) ?? specResourcesPath;
+  const specPath = path.join(directory, `${key}.js`);
+  if (!existsSync(specPath)) return;
   const importPath = path.isAbsolute(specPath) ? pathToFileURL(specPath).href : specPath;
   return (await import(importPath)).default;
 };
@@ -85,21 +90,21 @@ const lazyLoadSpecLocation = async (location: Fig.SpecLocation, signal?: AbortSi
 };
 
 export const loadLocalSpecsSet = async () => {
-  const specsPath = getConfig().specs.path;
-  await Promise.allSettled(
-    specsPath.map((specPath) => {
+  const installed = existsSync(optionalSpecResourcesPath)
+    ? await Promise.all(optionalSpecs.map((name) => installedPackPath(optionalSpecResourcesPath, name)))
+    : [];
+  // Explicit local specs override managed packs.
+  for (const specPath of [...installed, ...getConfig().specs.path]) {
+    if (!specPath) continue;
+    try {
       const indexPath = path.join(specPath, "index.js");
       const importPath = path.isAbsolute(indexPath) ? pathToFileURL(indexPath).href : indexPath;
-      return import(importPath)
-        .then((res) => {
-          const { default: speclist, diffVersionedCompletions: versionedSpeclist } = res;
-          loadSpecsSet(speclist, versionedSpeclist, specPath);
-        })
-        .catch((e) => {
-          log.debug({ msg: `no local specs imported from '${specPath}', this will not break the current session`, e: (e as Error).message, specPath });
-        });
-    }),
-  );
+      const { default: names, diffVersionedCompletions = [] } = await import(importPath);
+      loadSpecsSet(names, diffVersionedCompletions, specPath);
+    } catch (e) {
+      log.debug({ msg: `no local specs imported from '${specPath}', this will not break the current session`, e: (e as Error).message, specPath });
+    }
+  }
 };
 
 export const getSpecNames = (): string[] => {

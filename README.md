@@ -197,9 +197,9 @@ boxBorderStyle = "rounded"
 
 Use the [spec authoring skill](.github/skills/create-inshellisense-spec/SKILL.md) to create a local Fig spec and register it in the existing `index.js`. Run `is specs validate <path>` to check a trusted spec, then `is complete "<input>"` to inspect its suggestions.
 
-## Unsupported Specs
+## Optional Specs
 
-Specs for the `az`, `gcloud`, & `aws` CLIs are not supported in inshellisense due to their large size.
+Run `is specs install <name>` to install an optional cloud infrastructure spec: `aws`, `az`, or `gcloud`.
 
 ## Contributing
 
