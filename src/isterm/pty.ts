@@ -152,8 +152,7 @@ export class ISTerm implements IPty {
         dispose: () => this.#ptyEmitter.removeListener(ISTermOnBufferChangeEvent, listener),
       };
     };
-    // Account for queries in the last PTY write before handing stdin back to the caller.
-    this.onExit = (listener) => this.#pty.onExit((event) => this.#term.write("", () => listener(event)));
+    this.onExit = this.#pty.onExit;
   }
 
   on(event: "data", listener: (data: string) => void): void;
@@ -207,6 +206,10 @@ export class ISTerm implements IPty {
 
   noop() {
     this.#ptyEmitter.emit(ISTermOnDataEvent, "");
+  }
+
+  flushOutput(): Promise<void> {
+    return new Promise((resolve) => this.#term.write("", resolve));
   }
 
   resize(columns: number, rows: number) {
@@ -438,7 +441,7 @@ const convertToPtyTarget = async (shell: Shell, underTest: boolean, login: boole
 
   switch (shell) {
     case Shell.Bash:
-      shellArgs = login ? ["--login", "--noprofile"] : ["--init-file", path.join(shellResourcesPath, "shellIntegration.bash")];
+      shellArgs = ["--init-file", path.join(shellResourcesPath, "shellIntegration.bash")];
       break;
     case Shell.Powershell:
     case Shell.Pwsh:
@@ -494,14 +497,6 @@ const convertToPtyEnv = (shell: Shell, underTest: boolean, login: boolean) => {
   if (login) env.ISTERM_LOGIN = "1";
 
   switch (shell) {
-    case Shell.Bash:
-      if (login) {
-        if (env.PROMPT_COMMAND !== undefined) env.ISTERM_USER_PROMPT_COMMAND = env.PROMPT_COMMAND;
-        env.ISTERM_BASH_INIT = path.join(shellResourcesPath, "shellIntegration.bash").split(path.sep).join("/");
-        // Login Bash ignores --init-file. Run the integration once, before the first prompt instead.
-        env.PROMPT_COMMAND = '. "$ISTERM_BASH_INIT"';
-      }
-      break;
     case Shell.Cmd: {
       if (underTest) {
         return { ...env, PROMPT: `${IstermPromptStart}$G ${IstermPromptEnd}` };

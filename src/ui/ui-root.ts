@@ -46,13 +46,15 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   const forwardInput = (data: string) => {
     if (!exited) term.write(normalizeBackspace(data, shell));
   };
-  const handleInput = (data: Buffer | string) => stdio.handleInput(data, term.isAlternateBuffer() ? forwardInput : undefined);
+  const inputRoute = () => (term.isAlternateBuffer() ? forwardInput : undefined);
+  const handleInput = (data: Buffer | string) => stdio.handleInput(data, inputRoute);
   process.stdin.on("data", handleInput);
   writeOutput(ansi.clearTerminal);
 
   const suggestionScheduler = new BatchScheduler(
     async () => {
-      if (await suggestions.exec()) {
+      if (exited) return;
+      if ((await suggestions.exec()) && !exited) {
         renderer.renderSuggestionUpdate(backspaceEchoPending);
       }
     },
@@ -69,7 +71,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
     try {
       renderer.renderPtyData(stdio.handleOutput(data), backspaceEchoPending);
 
-      if (term.isAlternateBuffer()) {
+      if (exited || term.isAlternateBuffer()) {
         commandStateVersion = term.getCommandStateVersion();
         backspaceEchoPending = false;
         return;
@@ -113,18 +115,20 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
     }
   });
 
+  const handleResize = () => renderer.resize(process.stdout.columns, process.stdout.rows);
+  process.stdout.on("resize", handleResize);
   term.onExit(async ({ exitCode }) => {
     exited = true;
+    process.stdout.removeListener("resize", handleResize);
+    // Let xterm register requests from the final PTY write before waiting for their replies.
+    await term.flushOutput();
     await stdio.waitForResponses();
     process.stdin.removeListener("data", handleInput);
     writeOutput(stdio.dispose());
-    if (!stdinStartedInRawMode) process.stdin.setRawMode(false);
+    if (process.stdin.isTTY && !stdinStartedInRawMode) process.stdin.setRawMode(false);
     process.stdout.write(resetToInitialState);
     process.exit(exitCode);
   });
 
-  process.stdout.on("resize", () => {
-    renderer.resize(process.stdout.columns, process.stdout.rows);
-  });
   suggestions.initialize();
 };

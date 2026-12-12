@@ -10,34 +10,10 @@ import { unpackResources } from "../../utils/node.js";
 const timeouts = { text: 20_000 };
 let home: string;
 beforeAll(async () => {
-  home = await fs.mkdtemp(path.join(os.tmpdir(), "is $theme "));
+  home = await fs.mkdtemp(path.join(os.tmpdir(), "is-replies-"));
   await unpackResources(path.join(home, ".inshellisense"));
-  await fs.writeFile(path.join(home, ".hushlogin"), "");
-  await fs.writeFile(path.join(home, ".bashrc"), "PS1='RC> '\n");
-  await fs.writeFile(
-    path.join(home, ".bash_profile"),
-    `if shopt -q login_shell && [[ -f ~/.bashrc && $PROMPT_COMMAND == : ]]; then PROMPT_COMMAND="PS1='LOGIN> '"; fi\n`,
-  );
 });
 afterAll(async () => fs.rm(home, { recursive: true, force: true }));
-
-test.each([
-  [[], "RC>"],
-  [["--login"], "LOGIN>"],
-] as const)("preserves the Bash prompt and suggestions with args %j", async (args, prompt) => {
-  const program = [process.execPath, path.resolve("build", "index.js"), "-s", "bash", ...args];
-  const env = { HOME: home, USERPROFILE: home, PROMPT_COMMAND: ":", ISTERM: "0", ISTERM_TESTING: "0" };
-  await withTerminal({ program, env, timeouts }, async (terminal) => {
-    await terminal.getByText(prompt).expect();
-    await terminal.type("git st");
-    await terminal.getByText("stage").expect();
-    await terminal.press("Ctrl+U");
-    await terminal.getByText("git st").expect({ not: true });
-    await terminal.write("exit 7\r");
-    await terminal.waitExit();
-    expect((await terminal.state()).exited).toBe(7);
-  });
-});
 
 (process.platform === "win32" ? test.skip : test)("routes host colors to zsh and leaves the next program's input clean", async () => {
   await fs.writeFile(

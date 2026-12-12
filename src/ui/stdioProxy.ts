@@ -51,6 +51,9 @@ type StdioProxyOptions = {
   onWin32InputMode?: (enabled: boolean) => void;
 };
 
+type InputRoute = () => ((data: string) => void) | undefined;
+type Fragment = { text: string; since: number; replyUntil: number; timer: NodeJS.Timeout };
+
 export class StdioProxy {
   readonly #keypressListeners: ((...event: KeyPressEvent) => void)[] = [];
   #pendingKeypressInput = "";
@@ -58,10 +61,9 @@ export class StdioProxy {
   #decoder = new StringDecoder("utf8");
   readonly #onTerminalResponse: (data: string) => void;
   readonly #onWin32InputMode: (enabled: boolean) => void;
-  readonly #queries = new Map<number, { count: number; timer: NodeJS.Timeout }>();
-  #onDrained?: () => void;
-  #inputTimer?: NodeJS.Timeout;
-  #pendingInput = "";
+  readonly #queries = new Map<number, number[]>();
+  readonly #drainWaiters = new Set<() => void>();
+  #fragment?: Fragment;
   #pendingOutput = "";
 
   constructor({ onTerminalResponse = () => {}, onWin32InputMode = () => {} }: StdioProxyOptions = {}) {
@@ -74,29 +76,47 @@ export class StdioProxy {
   }
 
   expectResponse(selector: number): void {
-    const pending = this.#queries.get(selector);
-    if (pending) {
-      pending.count++;
-      pending.timer.refresh();
-    } else {
-      this.#queries.set(selector, { count: 1, timer: setTimeout(() => this.#forgetQuery(selector), RESPONSE_TIMEOUT) });
+    const now = performance.now();
+    const deadlines = this.#pending(selector, this.#fragment?.since ?? now) ?? [];
+    deadlines.push(now + RESPONSE_TIMEOUT);
+    this.#queries.set(selector, deadlines);
+  }
+
+  #pending(selector: number, at: number): number[] | undefined {
+    const deadlines = this.#queries.get(selector);
+    if (deadlines?.length && deadlines[0] <= at) {
+      const live = deadlines.findIndex((deadline) => deadline > at);
+      deadlines.splice(0, live < 0 ? deadlines.length : live);
+    }
+    return deadlines;
+  }
+
+  async waitForResponses(): Promise<void> {
+    // At most one request lifetime plus one in-flight fragment, even if stdin remains busy.
+    const limit = performance.now() + 2 * RESPONSE_TIMEOUT;
+    for (;;) {
+      const deadlines = Array.from(this.#queries.values(), (queue) => queue.at(-1) ?? 0);
+      const until = Math.min(limit, Math.max(this.#fragment?.replyUntil ?? 0, ...deadlines));
+      const wait = until - performance.now();
+      if (wait <= 0) return;
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          this.#drainWaiters.delete(wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, wait);
+        this.#drainWaiters.add(wake);
+      });
     }
   }
 
-  waitForResponses(): Promise<void> {
-    return this.#queries.size === 0 ? Promise.resolve() : new Promise((resolve) => (this.#onDrained = resolve));
-  }
-
-  #forgetQuery(selector: number): void {
-    clearTimeout(this.#queries.get(selector)?.timer);
-    this.#queries.delete(selector);
-    if (this.#queries.size === 0) this.#onDrained?.();
-  }
-
-  handleInput(data: Buffer | string, forwardInput?: (data: string) => void): void {
+  handleInput(data: Buffer | string, route: InputRoute = () => undefined): void {
     const decoded = Buffer.isBuffer(data) ? this.#decoder.write(data) : this.#decoder.end() + data;
     if (!Buffer.isBuffer(data)) this.#decoder = new StringDecoder("utf8");
-    this.#routeInput(this.#pendingInput + decoded, forwardInput);
+    if (decoded.length === 0) return;
+    this.#routeInput(decoded, route);
+    this.#drainWaiters.forEach((wake) => wake());
   }
 
   handleOutput(data: string): string {
@@ -113,10 +133,11 @@ export class StdioProxy {
   }
 
   dispose(): string {
-    clearTimeout(this.#inputTimer);
-    for (const selector of this.#queries.keys()) this.#forgetQuery(selector);
-    const remaining = this.#pendingInput + this.#decoder.end();
-    this.#pendingInput = "";
+    clearTimeout(this.#fragment?.timer);
+    this.#queries.clear();
+    const remaining = (this.#fragment?.text ?? "") + this.#decoder.end();
+    this.#fragment = undefined;
+    this.#drainWaiters.forEach((wake) => wake());
     if (remaining.length !== 0) this.#keypressInput.write(remaining);
     this.#keypressInput.destroy();
     const pendingOutput = this.#pendingOutput;
@@ -134,46 +155,54 @@ export class StdioProxy {
     return input;
   }
 
-  #routeInput(input: string, forwardInput?: (data: string) => void): void {
-    clearTimeout(this.#inputTimer);
-    this.#pendingInput = "";
+  #routeInput(data: string, route: InputRoute): void {
+    const held = this.#fragment;
+    clearTimeout(held?.timer);
+    this.#fragment = undefined;
+    const input = (held?.text ?? "") + data;
+    const forwardInput = route();
     if (!input.includes("\x1b")) return this.#writeInput(input, forwardInput);
+    const now = performance.now();
     let start = 0;
     for (const match of input.matchAll(terminalReport)) {
       this.#writeInput(input.slice(start, match.index), forwardInput);
       const selector = match[1] ? Number(match[1]) : 6;
-      const pending = this.#queries.get(selector);
-      if (pending) {
+      // A split reply can finish after the request expires if its first bytes arrived in time.
+      const pending = this.#pending(selector, match.index === 0 && held ? held.since : now);
+      if (pending?.length) {
+        pending.shift();
         this.#onTerminalResponse(match[0]);
-        if (--pending.count === 0) this.#forgetQuery(selector);
       }
       start = match.index! + match[0].length;
     }
     const rest = input.slice(start);
     const partial = rest.match(partialReport)?.[0];
-    const color = partial?.startsWith("\x1b]") && partial.includes(";");
-    const expected =
-      partial &&
-      [...this.#queries.keys()].some((selector) => {
-        const prefix = selector === 6 ? "\x1b[" : `\x1b]${selector};`;
-        return prefix.startsWith(partial) || partial.startsWith(prefix);
-      });
-    if (partial && (expected || color)) {
-      this.#pendingInput = partial;
-      this.#inputTimer = setTimeout(
-        () => {
-          this.#pendingInput = "";
-          if (!color) this.#writeInput(partial, forwardInput);
-        },
-        color ? RESPONSE_TIMEOUT : ESCAPE_CODE_TIMEOUT,
-      );
-      this.#writeInput(rest.slice(0, -partial.length), forwardInput);
-    } else {
-      this.#writeInput(rest, forwardInput);
-    }
+    if (!partial) return this.#writeInput(rest, forwardInput);
+    const since = partial === input && held ? held.since : now;
+    const expected = [...this.#queries.keys()].some((selector) => {
+      const prefix = selector === 6 ? "\x1b[" : `\x1b]${selector};`;
+      return (prefix.startsWith(partial) || partial.startsWith(prefix)) && this.#pending(selector, since)?.length;
+    });
+    if (!expected && !partial.startsWith("\x1b[") && !partial.startsWith("\x1b]1")) return this.#writeInput(rest, forwardInput);
+    const color = partial.startsWith("\x1b]") && partial.includes(";");
+    const until = since + (color ? RESPONSE_TIMEOUT : ESCAPE_CODE_TIMEOUT);
+    const timer = setTimeout(() => {
+      this.#fragment = undefined;
+      const forward = route();
+      if (!forward && partial === "\x1b") {
+        // Readline would start a second Escape timer and fuse the next character into Alt+key.
+        this.#keypressListeners.forEach((listener) => listener(undefined, { sequence: partial, name: "escape", ctrl: false, meta: true, shift: false }));
+      } else if (!color) {
+        this.#writeInput(partial, forward);
+      }
+      this.#drainWaiters.forEach((wake) => wake());
+    }, until - now);
+    this.#fragment = { text: partial, since, replyUntil: expected ? until : 0, timer };
+    this.#writeInput(rest.slice(0, -partial.length), forwardInput);
   }
 
   #writeInput(keypressInput: string, forwardInput?: (data: string) => void): void {
+    if (!keypressInput.length) return;
     if (forwardInput != null) {
       const pending = this.#pendingKeypressInput;
       if (pending.length !== 0) {
@@ -183,8 +212,8 @@ export class StdioProxy {
         this.#pendingKeypressInput = "";
         this.#keypressInput = this.#createKeypressInput();
       }
-      if (pending.length + keypressInput.length !== 0) forwardInput(pending + keypressInput);
-    } else if (keypressInput.length !== 0) {
+      forwardInput(pending + keypressInput);
+    } else {
       this.#pendingKeypressInput += keypressInput;
       this.#keypressInput.write(keypressInput);
     }

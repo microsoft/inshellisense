@@ -1,11 +1,8 @@
-if [ -z "${ISTERM_BASH_INIT:-}" ]; then
+if [ -z "$ISTERM_LOGIN" ]; then
 	if [ -r ~/.bashrc ]; then
 		. ~/.bashrc
 	fi
 else
-	unset ISTERM_BASH_INIT PROMPT_COMMAND
-	if [[ ${ISTERM_USER_PROMPT_COMMAND+x} ]]; then export PROMPT_COMMAND="$ISTERM_USER_PROMPT_COMMAND"; fi
-	unset ISTERM_USER_PROMPT_COMMAND
 	if [ -r /etc/profile ]; then
 		. /etc/profile
 	fi
@@ -121,9 +118,3 @@ else
 fi
 
 __is_precmd
-
-# The login bootstrap was this prompt's hook. Run the hooks the profile just installed.
-if shopt -q login_shell; then
-	for __is_hook in "${PROMPT_COMMAND[@]}"; do eval "$__is_hook"; done
-	unset __is_hook
-fi

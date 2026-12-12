@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { setTimeout as delay } from "node:timers/promises";
+import { jest } from "@jest/globals";
 
 import { disableWin32InputMode, enableWin32InputMode, index } from "../../utils/ansi.js";
 import { StdioProxy } from "../../ui/stdioProxy.js";
@@ -59,7 +60,7 @@ test("forwards raw Escape immediately without creating a keypress", () => {
   const { keypresses, proxy } = createRouter();
   const forwarded: string[] = [];
 
-  proxy.handleInput("\u001B", (data) => forwarded.push(data));
+  proxy.handleInput("\u001B", () => (data) => forwarded.push(data));
 
   expect(forwarded).toEqual(["\u001B"]);
   expect(keypresses).toEqual([]);
@@ -71,7 +72,7 @@ test("transfers an incomplete key to the raw route without a delayed duplicate",
   const forwarded: string[] = [];
   try {
     proxy.handleInput("a\u001B");
-    proxy.handleInput("[A", (data) => forwarded.push(data));
+    proxy.handleInput("[A", () => (data) => forwarded.push(data));
     await delay(100);
     proxy.handleInput("\u001B[D");
 
@@ -88,8 +89,8 @@ test("keeps cursor reports separate from raw input across chunks", () => {
   const forward = (data: string) => forwarded.push(data);
 
   proxy.expectResponse(6);
-  proxy.handleInput("a\u001B[2;", forward);
-  proxy.handleInput("7Rb", forward);
+  proxy.handleInput("a\u001B[2;", () => forward);
+  proxy.handleInput("7Rb", () => forward);
 
   expect(forwarded).toEqual(["a", "b"]);
   expect(responses).toEqual(["\u001B[2;7R"]);
@@ -103,8 +104,8 @@ test("preserves split UTF-8 input on the raw route", () => {
   const input = Buffer.from("\u{1F680}");
   const forward = (data: string) => forwarded.push(data);
 
-  proxy.handleInput(input.subarray(0, 2), forward);
-  proxy.handleInput(input.subarray(2), forward);
+  proxy.handleInput(input.subarray(0, 2), () => forward);
+  proxy.handleInput(input.subarray(2), () => forward);
 
   expect(forwarded).toEqual(["\u{1F680}"]);
   expect(keypresses).toEqual([]);
@@ -163,43 +164,94 @@ test.each(["raw", "keypress"])("keeps split reports in order with adjacent %s in
       proxy.onKeypress((_value, key) => routed.push(`key:${key.sequence}`));
       const forward = route === "raw" ? (data: string) => routed.push(`raw:${data}`) : undefined;
       proxy.expectResponse(selector);
-      proxy.handleInput("a" + report.slice(0, split), forward);
-      proxy.handleInput(report.slice(split) + "b" + report, forward);
+      proxy.handleInput("a" + report.slice(0, split), () => forward);
+      proxy.handleInput(report.slice(split) + "b" + report, () => forward);
       expect(routed).toEqual([`${forward ? "raw" : "key"}:a`, `report:${report}`, `${forward ? "raw" : "key"}:b`]);
       proxy.dispose();
     }
   }
 });
 
-test("releases raw Escape while waiting for an unanswered color query", async () => {
-  const { proxy, responses, keypresses } = createRouter();
+test.each([false, true])("releases Escape once on the current route (raw: %s)", (rawAtExpiry) => {
+  jest.useFakeTimers();
+  const { proxy, keypresses } = createRouter();
+  try {
+    const raw: string[] = [];
+    let active = !rawAtExpiry;
+    const route = () => (active ? (data: string) => raw.push(data) : undefined);
+    proxy.expectResponse(11);
+    proxy.handleInput("\x1b", route);
+    active = rawAtExpiry;
+    jest.advanceTimersByTime(65);
+    proxy.handleInput("a", route);
+    expect(raw).toEqual(active ? ["\x1b", "a"] : []);
+    expect(keypresses).toEqual(active ? [] : ["\x1b", "a"]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test("a report does not split a pending arrow key on entering the raw route", () => {
+  const { proxy, keypresses, responses } = createRouter();
   const raw: string[] = [];
-  proxy.expectResponse(11);
-  proxy.handleInput("\x1b", (value) => raw.push(value));
-  await delay(100);
-  expect(raw).toEqual(["\x1b"]);
-  await proxy.waitForResponses();
-  proxy.handleInput("\x1b]11;rgb:0/0/0\x07");
-  expect(responses).toEqual([]);
-  expect(keypresses).toEqual([]);
+  proxy.handleInput("a\x1b");
+  proxy.expectResponse(6);
+  proxy.handleInput("\x1b[2;7R[A", () => (data) => raw.push(data));
+  expect(raw).toEqual(["\x1b[A"]);
+  expect(keypresses).toEqual(["a"]);
+  expect(responses).toEqual(["\x1b[2;7R"]);
   proxy.dispose();
 });
 
-test("drains repeated requests only after the last matching reply", async () => {
+test.each(["\x1b[2;7R", "\x1b]11;rgb:0/0/0\x07"])("drops unrequested fragmented reports once recognizable: %j", (report) => {
+  for (let split = 3; split < report.length; split++) {
+    const { proxy, keypresses, responses } = createRouter();
+    proxy.handleInput(report.slice(0, split));
+    proxy.handleInput(report.slice(split) + "a");
+    expect(keypresses).toEqual(["a"]);
+    expect(responses).toEqual([]);
+    proxy.dispose();
+  }
+});
+
+test("repeated queries expire independently", () => {
+  jest.useFakeTimers();
   const { proxy, responses } = createRouter();
-  const color = "\x1b]11;rgb:ffff/0000/aaaa\x07";
-  proxy.expectResponse(11);
-  proxy.expectResponse(11);
-  let drained = false;
-  void proxy.waitForResponses().then(() => (drained = true));
-  proxy.handleInput(color + "\x1b]10;rgb:0/0/0\x07");
-  await Promise.resolve();
-  expect(drained).toBe(false);
-  proxy.handleInput(color);
-  await Promise.resolve();
-  expect(drained).toBe(true);
-  expect(responses).toEqual([color, color]);
-  proxy.dispose();
+  try {
+    const report = "\x1b[2;7R";
+    proxy.expectResponse(6);
+    jest.advanceTimersByTime(700);
+    proxy.expectResponse(6);
+    jest.advanceTimersByTime(400);
+    proxy.handleInput(report + report);
+    expect(responses).toEqual([report]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
+});
+
+test("exit drains a report that began before expiry for every waiter", async () => {
+  jest.useFakeTimers();
+  const { proxy, responses } = createRouter();
+  try {
+    const report = "\x1b]11;rgb:ffff/0000/aaaa\x07";
+    proxy.expectResponse(11);
+    jest.advanceTimersByTime(960);
+    let finished = 0;
+    const drain = () => proxy.waitForResponses().then(() => finished++);
+    const drains = [drain(), drain()];
+    proxy.handleInput(report.slice(0, 12));
+    await jest.advanceTimersByTimeAsync(80);
+    expect(finished).toBe(0);
+    proxy.handleInput(report.slice(12) + report);
+    await Promise.all(drains);
+    expect(responses).toEqual([report]);
+  } finally {
+    proxy.dispose();
+    jest.useRealTimers();
+  }
 });
 
 test("captures outbound Win32 input mode toggles", () => {
