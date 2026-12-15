@@ -18,6 +18,10 @@ type InputRoute = () => ((data: string) => void) | undefined;
 type Request = { selector: TerminalQuery; expires: number };
 type PendingInput = { text: string; since: number; until: number; requests: Request[]; key: string; keySince: number };
 
+// Only a bare Escape or introducer uses the short keyboard window. Once a CSI
+// parameter has arrived, keep the same deadline even if a reply interrupts it.
+const prefixDeadline = (text: string, since: number) => since + (text.length <= 2 ? ESCAPE_CODE_TIMEOUT : responseTimeout);
+
 // eslint-disable-next-line no-control-regex
 const report = /\x1b(?:\[(?:(\?)\d+;\d+(?:;\d+)?|\d+;\d+)R|\](1[012]);rgb:[\da-fA-F]{1,4}\/[\da-fA-F]{1,4}\/[\da-fA-F]{1,4}(?:\x07|\x1b\\))/g;
 // eslint-disable-next-line no-control-regex
@@ -230,9 +234,9 @@ export class StdioProxy {
       return this.#keyboard(suffix, route);
     }
     if (suffix === "\x1b]" && !requests.length) return this.#writeInput(interrupted + suffix, raw);
-    const short = suffix.length <= 2 || (suffix === "\x1b]1" && now - this.#lastColorQuery > 2 * responseTimeout);
     const since = continued ? held.since : held?.key === input ? held.keySince : now;
-    const until = since + (short ? ESCAPE_CODE_TIMEOUT : responseTimeout);
+    const altBracket = suffix === "\x1b]1" && since - this.#lastColorQuery > 2 * responseTimeout;
+    const until = altBracket ? since + ESCAPE_CODE_TIMEOUT : prefixDeadline(suffix, since);
     const keySince = held?.key ? held.keySince : held?.since ?? now;
     this.#partial = { text: suffix, key: interrupted, keySince, since, until, requests };
     this.#schedule(this.#partial, route);
@@ -240,7 +244,7 @@ export class StdioProxy {
 
   #schedule({ key, keySince, text, until }: PendingInput, route: InputRoute): void {
     // A split reply must not extend the Escape window of a key it interrupted.
-    const next = key && text !== escape ? Math.min(keySince + ESCAPE_CODE_TIMEOUT, until) : until;
+    const next = key && text !== escape ? Math.min(prefixDeadline(key, keySince), until) : until;
     this.#timer = setTimeout(() => this.#releaseDue(route, next), Math.max(0, next - performance.now()));
   }
 
@@ -251,7 +255,7 @@ export class StdioProxy {
       this.#partial = undefined;
       this.#release(key + (text.startsWith("\x1b]") && text.includes(";") ? "" : text), route);
       this.#waiters.forEach((check) => check());
-    } else if (key && text !== escape && keySince + ESCAPE_CODE_TIMEOUT <= now) {
+    } else if (key && text !== escape && prefixDeadline(key, keySince) <= now) {
       this.#partial.key = "";
       this.#release(key, route);
       this.#schedule(this.#partial, route);
