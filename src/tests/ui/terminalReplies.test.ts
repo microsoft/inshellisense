@@ -19,22 +19,24 @@ test("paste preserves literal replies and suggestion keys, then restores keyboar
   await fs.writeFile(
     path.join(home, ".bashrc"),
     `saved=$(stty -g)
-stty -icanon -echo
-echo PASTE-READY
+stty raw -echo
+printf 'PASTE-READY\\r\\n'
 IFS= read -r -d '!' text
 stty "$saved"
-[[ "$text" == "$PASTE" ]] || exit 1
+printf %s "$text" | od -An -v -tx1 | tr -d ' \\n'
+echo
 PS1='INPUT> '
 `,
   );
   const paste = "\x1b[200~echo \t\x1b]11;rgb:0/0/0\x07\x1b[A\x1b[201~";
   const program = [process.execPath, path.resolve("build", "index.js"), "-s", "bash"];
-  const env = { HOME: home, USERPROFILE: home, ISTERM: "0", ISTERM_TESTING: "0", PASTE: paste };
+  const env = { HOME: home, USERPROFILE: home, ISTERM: "0", ISTERM_TESTING: "0" };
   await withTerminal({ program, env, timeouts }, async (terminal) => {
     await terminal.getByText("PASTE-READY").expect();
     await terminal.write(paste.slice(0, -2));
     await terminal.write(paste.slice(-2) + "!");
     await terminal.getByText("INPUT>").expect();
+    expect((await terminal.text()).split("\n").map((line) => line.trim())).toContain(Buffer.from(paste).toString("hex"));
     await terminal.type("git st");
     await terminal.getByText("stage").expect();
     await terminal.press("Escape");
