@@ -17,11 +17,13 @@ export class HostQueryFramer {
     this.#partial = input.match(partialHostQuery)?.[0] ?? "";
     return this.#partial ? input.slice(0, -this.#partial.length) : input;
   }
-
-  discardPartial(): void {
-    this.#partial = "";
-  }
 }
+
+export const matchesQuery = (selector: TerminalQuery, partial: string): boolean => {
+  if (selector === 6) return partial === "\x1b" || (partial.startsWith("\x1b[") && !partial.startsWith("\x1b[?"));
+  const prefix = selector === "?6" ? "\x1b[?" : `\x1b]${selector};`;
+  return prefix.startsWith(partial) || partial.startsWith(prefix);
+};
 
 export const observeTerminalQueries = (parser: IParser, onQuery: (selector: TerminalQuery) => void): void => {
   for (const prefix of ["", "?"]) {

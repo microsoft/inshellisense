@@ -23,19 +23,12 @@ const writeOutput = (data: string) => {
 export const render = async (program: Command, shell: Shell, underTest: boolean, login: boolean) => {
   const [isterm, { SuggestionManager }] = await Promise.all([import("../isterm/index.js"), import("./suggestionManager.js")]);
   let exited = false;
-  const stdio = new StdioProxy({
-    writeToPty: (data) => {
-      if (!exited) term.write(data);
-    },
-  });
-  const term = await isterm.default.spawn(program, {
-    shell,
-    rows: process.stdout.rows,
-    cols: process.stdout.columns,
-    underTest,
-    login,
-    onTerminalQuery: (selector) => stdio.expectResponse(selector),
-  });
+  const writeToPty = (data: string) => {
+    if (!exited) term.write(data);
+  };
+  const stdio = new StdioProxy({ writeToPty });
+  const onTerminalQuery = stdio.expectResponse.bind(stdio);
+  const term = await isterm.default.spawn(program, { shell, rows: process.stdout.rows, cols: process.stdout.columns, underTest, login, onTerminalQuery });
   const suggestions = new SuggestionManager(term, shell);
   const renderer = new SuggestionRenderer(term, suggestions, writeOutput);
   let commandStateVersion = term.getCommandStateVersion();
@@ -43,9 +36,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
 
   const stdinStartedInRawMode = process.stdin.isRaw;
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
-  const forwardInput = (data: string) => {
-    if (!exited) term.write(normalizeBackspace(data, shell));
-  };
+  const forwardInput = (data: string) => writeToPty(normalizeBackspace(data, shell));
   const inputRoute = () => (term.isAlternateBuffer() ? forwardInput : undefined);
   const handleInput = (data: Buffer | string) => stdio.handleInput(data, inputRoute);
   process.stdin.on("data", handleInput);
@@ -70,9 +61,8 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   term.onData((data) => {
     const dataTiming = startTiming();
     try {
-      const output = stdio.handleOutput(data);
-      if (exited) return writeOutput(output);
-      renderer.renderPtyData(output, backspaceEchoPending);
+      if (exited) return writeOutput(stdio.handleOutput(data));
+      renderer.renderPtyData(stdio.handleOutput(data), backspaceEchoPending);
 
       if (term.isAlternateBuffer()) {
         commandStateVersion = term.getCommandStateVersion();
@@ -122,11 +112,10 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   process.stdout.on("resize", handleResize);
   term.onExit(async ({ exitCode }) => {
     exited = true;
-    const deadline = performance.now() + 2 * responseTimeout;
     suggestions.invalidate();
     renderer.dispose();
     process.stdout.removeListener("resize", handleResize);
-    // Let xterm register requests from the final PTY write before waiting for their replies.
+    const deadline = performance.now() + 2 * responseTimeout;
     const unparsed = await term.flushOutput(deadline - responseTimeout);
     await stdio.waitForResponses(deadline, unparsed ? performance.now() + responseTimeout : 0);
     process.stdin.removeListener("data", handleInput);

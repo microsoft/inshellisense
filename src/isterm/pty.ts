@@ -70,11 +70,8 @@ export class ISTerm implements IPty {
   readonly #term: xterm.Terminal;
   readonly #commandManager: CommandManager;
   readonly #shell: Shell;
-  readonly #onQuery?: (selector: TerminalQuery) => void;
-  readonly #framer = new HostQueryFramer();
   readonly #unparsed = new Set<{ data: string }>();
-  #parsedQueries: TerminalQuery[] = [];
-  #pendingData: { data: string; queries: TerminalQuery[] }[] = [];
+  readonly #pendingData: string[] = [];
 
   constructor({ shell, cols, rows, env, shellTarget, shellArgs, underTest, login, onTerminalQuery }: ISTermOptions & { shellTarget: string }) {
     this.#pty = pty.spawn(shellTarget, shellArgs ?? [], {
@@ -95,8 +92,14 @@ export class ISTerm implements IPty {
     this.#term = new xterm.Terminal({ allowProposedApi: true, rows, cols });
     this.#term.loadAddon(unicode11Addon);
     this.#term.unicode.activeVersion = "11";
-    this.#onQuery = onTerminalQuery;
-    if (onTerminalQuery) observeTerminalQueries(this.#term.parser, (query) => this.#parsedQueries.push(query));
+    const framer = new HostQueryFramer();
+    const queries: TerminalQuery[] = [];
+    if (onTerminalQuery) observeTerminalQueries(this.#term.parser, (query) => queries.push(query));
+    const registerQueries = () => {
+      // Only start reply deadlines once we have written the parsed output to the host.
+      if (onTerminalQuery) queries.forEach(onTerminalQuery);
+      queries.length = 0;
+    };
 
     this.#ptyEmitter = new EventEmitter();
     this.#term.parser.registerOscHandler(IsTermOscPs, (data) => this._handleIsSequence(data));
@@ -104,12 +107,43 @@ export class ISTerm implements IPty {
     this.#shell = shell;
     this.#term.buffer.onBufferChange((buffer) => this.#ptyEmitter.emit(ISTermOnBufferChangeEvent, buffer.type));
 
-    this.#pty.onData((data) => this.#parseOutput(onTerminalQuery ? this.#framer.push(data) : data));
+    this.#pty.onData((chunk) => {
+      const data = onTerminalQuery ? framer.push(chunk) : chunk;
+      if (!data) return;
+      const frame = { data };
+      this.#unparsed.add(frame);
+      const parseTiming = startTiming();
+      const cursorY = this.#term.buffer.active.cursorY;
+      this.#term.write(data, () => {
+        if (!this.#unparsed.delete(frame)) return;
+        if (data.includes(ansi.cursorHide)) {
+          this.cursorHidden = true;
+        }
+        if (data.includes(ansi.cursorShow)) {
+          this.cursorHidden = false;
+        }
+        const newCursorY = this.#term.buffer.active.cursorY;
+        this.cursorShift = newCursorY > cursorY ? newCursorY - cursorY : 0;
+        log.debug({ msg: "parsing data", data, bytes: Uint8Array.from([...data].map((c) => c.charCodeAt(0))) });
+        try {
+          this.#commandManager.termSync();
+          if (this.#ptyEmitter.listenerCount(ISTermOnDataEvent) === 0) {
+            this.#pendingData.push(data);
+          } else {
+            this.#ptyEmitter.emit(ISTermOnDataEvent, data);
+            registerQueries();
+          }
+        } finally {
+          endTiming("pty.parseData", parseTiming);
+        }
+      });
+    });
 
     this.onData = (listener) => {
       this.#ptyEmitter.on(ISTermOnDataEvent, listener);
-      this.#pendingData.forEach(({ data, queries }) => this.#deliver(data, queries));
+      this.#pendingData.forEach((data) => this.#ptyEmitter.emit(ISTermOnDataEvent, data));
       this.#pendingData.length = 0;
+      registerQueries();
       return {
         dispose: () => this.#ptyEmitter.removeListener(ISTermOnDataEvent, listener),
       };
@@ -176,61 +210,6 @@ export class ISTerm implements IPty {
     this.#ptyEmitter.emit(ISTermOnDataEvent, "");
   }
 
-  #deliver(data: string, queries: TerminalQuery[]): void {
-    if (this.#ptyEmitter.listenerCount(ISTermOnDataEvent) === 0) {
-      this.#pendingData.push({ data, queries });
-      return;
-    }
-    this.#ptyEmitter.emit(ISTermOnDataEvent, data);
-    // The UI's synchronous render/write is done before the host's stdin event can run.
-    queries.forEach((query) => this.#onQuery?.(query));
-  }
-
-  #parseOutput(data: string): void {
-    if (!data) return;
-    const frame = { data };
-    this.#unparsed.add(frame);
-    const parseTiming = startTiming();
-    const cursorY = this.#term.buffer.active.cursorY;
-    this.#term.write(data, () => {
-      const queries = this.#parsedQueries;
-      this.#parsedQueries = [];
-      try {
-        if (!this.#unparsed.delete(frame)) return;
-        if (data.includes(ansi.cursorHide)) this.cursorHidden = true;
-        if (data.includes(ansi.cursorShow)) this.cursorHidden = false;
-        const newCursorY = this.#term.buffer.active.cursorY;
-        this.cursorShift = newCursorY > cursorY ? newCursorY - cursorY : 0;
-        log.debug({ msg: "parsing data", data, bytes: Uint8Array.from([...data].map((c) => c.charCodeAt(0))) });
-        this.#commandManager.termSync();
-        this.#deliver(data, queries);
-      } finally {
-        endTiming("pty.parseData", parseTiming);
-      }
-    });
-  }
-
-  async flushOutput(deadline: number): Promise<boolean> {
-    // An unterminated control sequence must not be completed by the next program's output.
-    this.#framer.discardPartial();
-    if (!this.#unparsed.size) return false;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
-      this.#term.write("", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-    });
-    // After exit, a large screen-model backlog must neither lose final bytes nor hold stdin indefinitely.
-    let mayHaveQueries = false;
-    for (const { data } of this.#unparsed) {
-      mayHaveQueries ||= data.includes("\x1b") || data.includes("\x9b") || data.includes("\x9d");
-      this.#deliver(data, []);
-    }
-    this.#unparsed.clear();
-    return mayHaveQueries;
-  }
-
   resize(columns: number, rows: number) {
     this.cols = columns;
     this.rows = rows;
@@ -266,6 +245,25 @@ export class ISTerm implements IPty {
 
   getCommandStateVersion(): number {
     return this.#commandManager.getStateVersion();
+  }
+
+  async flushOutput(deadline: number): Promise<boolean> {
+    if (!this.#unparsed.size) return false;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+      this.#term.write("", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    // If xterm falls behind at exit, forward each remaining frame once, without repainting.
+    let mayHaveQueries = false;
+    for (const { data } of this.#unparsed) {
+      mayHaveQueries ||= data.includes("\x1b") || data.includes("\x9b") || data.includes("\x9d");
+      this.#ptyEmitter.emit(ISTermOnDataEvent, data);
+    }
+    this.#unparsed.clear();
+    return mayHaveQueries;
   }
 
   isAlternateBuffer(): boolean {
