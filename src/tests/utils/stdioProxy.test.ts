@@ -11,7 +11,7 @@ const createRouter = () => {
   const keypresses: string[] = [];
   const toggles: boolean[] = [];
   const proxy = new StdioProxy({
-    onCursorPositionReport: (data) => responses.push(data),
+    writeToPty: (data) => responses.push(data),
     onWin32InputMode: (enabled) => toggles.push(enabled),
   });
   proxy.onKeypress((_value, key) => keypresses.push(key.sequence));
@@ -59,7 +59,7 @@ test("forwards raw Escape immediately without creating a keypress", () => {
   const { keypresses, proxy } = createRouter();
   const forwarded: string[] = [];
 
-  proxy.handleInput("\u001B", (data) => forwarded.push(data));
+  proxy.handleInput("\u001B", () => (data) => forwarded.push(data));
 
   expect(forwarded).toEqual(["\u001B"]);
   expect(keypresses).toEqual([]);
@@ -71,7 +71,7 @@ test("transfers an incomplete key to the raw route without a delayed duplicate",
   const forwarded: string[] = [];
   try {
     proxy.handleInput("a\u001B");
-    proxy.handleInput("[A", (data) => forwarded.push(data));
+    proxy.handleInput("[A", () => (data) => forwarded.push(data));
     await delay(100);
     proxy.handleInput("\u001B[D");
 
@@ -87,8 +87,9 @@ test("keeps cursor reports separate from raw input across chunks", () => {
   const forwarded: string[] = [];
   const forward = (data: string) => forwarded.push(data);
 
-  proxy.handleInput("a\u001B[2;", forward);
-  proxy.handleInput("7Rb", forward);
+  proxy.expectResponse(6);
+  proxy.handleInput("a\u001B[2;", () => forward);
+  proxy.handleInput("7Rb", () => forward);
 
   expect(forwarded).toEqual(["a", "b"]);
   expect(responses).toEqual(["\u001B[2;7R"]);
@@ -102,8 +103,8 @@ test("preserves split UTF-8 input on the raw route", () => {
   const input = Buffer.from("\u{1F680}");
   const forward = (data: string) => forwarded.push(data);
 
-  proxy.handleInput(input.subarray(0, 2), forward);
-  proxy.handleInput(input.subarray(2), forward);
+  proxy.handleInput(input.subarray(0, 2), () => forward);
+  proxy.handleInput(input.subarray(2), () => forward);
 
   expect(forwarded).toEqual(["\u{1F680}"]);
   expect(keypresses).toEqual([]);
@@ -113,6 +114,7 @@ test("preserves split UTF-8 input on the raw route", () => {
 test("consumes cursor-position reports without creating keypresses", () => {
   const { keypresses, responses, proxy } = createRouter();
 
+  proxy.expectResponse(6);
   proxy.handleInput(Buffer.from("\u001B[2;7R"));
 
   expect(responses).toEqual(["\u001B[2;7R"]);
@@ -122,6 +124,7 @@ test("consumes cursor-position reports without creating keypresses", () => {
 test("handles cursor-position reports split across chunks", () => {
   const { keypresses, responses, proxy } = createRouter();
 
+  proxy.expectResponse(6);
   proxy.handleInput(Buffer.from("\u001B[2;"));
   proxy.handleInput(Buffer.from("7R"));
 
@@ -132,7 +135,8 @@ test("handles cursor-position reports split across chunks", () => {
 test("consumes private cursor-position reports", () => {
   const { keypresses, responses, proxy } = createRouter();
 
-  proxy.handleInput(Buffer.from("\u001B[?2;7R"));
+  proxy.expectResponse("?6");
+  proxy.handleInput(Buffer.from("\u001B[2;7R\u001B[?2;7R"));
 
   expect(responses).toEqual(["\u001B[?2;7R"]);
   expect(keypresses).toEqual([]);

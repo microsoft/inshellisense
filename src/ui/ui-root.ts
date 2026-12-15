@@ -11,7 +11,7 @@ import { endTiming, incrementMetric, startTiming } from "../utils/performance.js
 import type { KeyPressEvent } from "./suggestionManager.js";
 import { BatchScheduler } from "./batchScheduler.js";
 import { SuggestionRenderer } from "./suggestionRenderer.js";
-import { StdioProxy } from "./stdioProxy.js";
+import { responseTimeout, StdioProxy } from "./stdioProxy.js";
 
 const writeOutput = (data: string) => {
   if (data.length === 0) return;
@@ -22,7 +22,13 @@ const writeOutput = (data: string) => {
 
 export const render = async (program: Command, shell: Shell, underTest: boolean, login: boolean) => {
   const [isterm, { SuggestionManager }] = await Promise.all([import("../isterm/index.js"), import("./suggestionManager.js")]);
-  const term = await isterm.default.spawn(program, { shell, rows: process.stdout.rows, cols: process.stdout.columns, underTest, login });
+  let exited = false;
+  const writeToPty = (data: string) => {
+    if (!exited) term.write(data);
+  };
+  const stdio = new StdioProxy({ writeToPty });
+  const onTerminalQuery = stdio.expectResponse.bind(stdio);
+  const term = await isterm.default.spawn(program, { shell, rows: process.stdout.rows, cols: process.stdout.columns, underTest, login, onTerminalQuery });
   const suggestions = new SuggestionManager(term, shell);
   const renderer = new SuggestionRenderer(term, suggestions, writeOutput);
   let commandStateVersion = term.getCommandStateVersion();
@@ -30,21 +36,16 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
 
   const stdinStartedInRawMode = process.stdin.isRaw;
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
-  const stdio = new StdioProxy({
-    onCursorPositionReport: (data) => {
-      if (term.consumeCursorPositionQuery()) {
-        term.write(data);
-      }
-    },
-  });
-  const forwardInput = (data: string) => term.write(normalizeBackspace(data, shell));
-  const handleInput = (data: Buffer | string) => stdio.handleInput(data, term.isAlternateBuffer() ? forwardInput : undefined);
+  const forwardInput = (data: string) => writeToPty(normalizeBackspace(data, shell));
+  const inputRoute = () => (term.isAlternateBuffer() ? forwardInput : undefined);
+  const handleInput = (data: Buffer | string) => stdio.handleInput(data, inputRoute);
   process.stdin.on("data", handleInput);
   writeOutput(ansi.clearTerminal);
 
   const suggestionScheduler = new BatchScheduler(
     async () => {
-      if (await suggestions.exec()) {
+      if (exited) return;
+      if ((await suggestions.exec()) && !exited) {
         renderer.renderSuggestionUpdate(backspaceEchoPending);
       }
     },
@@ -52,6 +53,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   );
 
   term.onBufferChange(async (bufferType) => {
+    if (exited) return;
     await renderer.handleBufferChange(bufferType);
     backspaceEchoPending = false;
   });
@@ -59,6 +61,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   term.onData((data) => {
     const dataTiming = startTiming();
     try {
+      if (exited) return writeOutput(stdio.handleOutput(data));
       renderer.renderPtyData(stdio.handleOutput(data), backspaceEchoPending);
 
       if (term.isAlternateBuffer()) {
@@ -80,6 +83,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   });
 
   stdio.onKeypress((...keyPress: KeyPressEvent) => {
+    if (exited) return;
     const press = keyPress[1];
     if (term.isAlternateBuffer()) {
       forwardInput(press.sequence);
@@ -104,16 +108,22 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
     }
   });
 
-  term.onExit(({ exitCode }) => {
+  const handleResize = () => renderer.resize(process.stdout.columns, process.stdout.rows);
+  process.stdout.on("resize", handleResize);
+  term.onExit(async ({ exitCode }) => {
+    exited = true;
+    suggestions.invalidate();
+    renderer.dispose();
+    process.stdout.removeListener("resize", handleResize);
+    const deadline = performance.now() + 2 * responseTimeout;
+    const unparsed = await term.flushOutput(deadline - responseTimeout);
+    await stdio.waitForResponses(deadline, unparsed ? performance.now() + responseTimeout : 0);
     process.stdin.removeListener("data", handleInput);
     writeOutput(stdio.dispose());
-    if (!stdinStartedInRawMode) process.stdin.setRawMode(false);
-    process.stdout.write(resetToInitialState);
-    process.exit(exitCode);
+    if (process.stdin.isTTY && !stdinStartedInRawMode) process.stdin.setRawMode(false);
+    process.stdin.pause();
+    process.stdout.write(resetToInitialState, () => process.exit(exitCode));
   });
 
-  process.stdout.on("resize", () => {
-    renderer.resize(process.stdout.columns, process.stdout.rows);
-  });
   suggestions.initialize();
 };

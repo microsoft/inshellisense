@@ -20,6 +20,7 @@ interface ICellData extends IBufferCell {
   hasExtendedAttrs(): number;
 }
 import { CommandManager, CommandState } from "./commandManager.js";
+import { HostQueryFramer, observeTerminalQueries, type TerminalQuery } from "./terminalQueries.js";
 import log from "../utils/log.js";
 import { gitBashPath } from "../utils/shell.js";
 import styles from "ansi-styles";
@@ -41,6 +42,7 @@ type ISTermOptions = {
   shellArgs?: string[];
   underTest: boolean;
   login: boolean;
+  onTerminalQuery?: (selector: TerminalQuery) => void;
 };
 
 export type ISTermPatch = {
@@ -68,10 +70,10 @@ export class ISTerm implements IPty {
   readonly #term: xterm.Terminal;
   readonly #commandManager: CommandManager;
   readonly #shell: Shell;
-  #pendingData: string[] = [];
-  #pendingCursorPositionReports = 0;
+  readonly #unparsed = new Set<{ data: string }>();
+  readonly #pendingData: string[] = [];
 
-  constructor({ shell, cols, rows, env, shellTarget, shellArgs, underTest, login }: ISTermOptions & { shellTarget: string }) {
+  constructor({ shell, cols, rows, env, shellTarget, shellArgs, underTest, login, onTerminalQuery }: ISTermOptions & { shellTarget: string }) {
     this.#pty = pty.spawn(shellTarget, shellArgs ?? [], {
       name: "xterm-256color",
       cols,
@@ -90,14 +92,14 @@ export class ISTerm implements IPty {
     this.#term = new xterm.Terminal({ allowProposedApi: true, rows, cols });
     this.#term.loadAddon(unicode11Addon);
     this.#term.unicode.activeVersion = "11";
-    this.#term.parser.registerCsiHandler({ final: "n" }, (params) => {
-      if (params.at(0) === 6) this.#pendingCursorPositionReports += 1;
-      return false;
-    });
-    this.#term.parser.registerCsiHandler({ prefix: "?", final: "n" }, (params) => {
-      if (params.at(0) === 6) this.#pendingCursorPositionReports += 1;
-      return false;
-    });
+    const framer = new HostQueryFramer();
+    const queries: TerminalQuery[] = [];
+    if (onTerminalQuery) observeTerminalQueries(this.#term.parser, (query) => queries.push(query));
+    const registerQueries = () => {
+      // Only start reply deadlines once we have written the parsed output to the host.
+      if (onTerminalQuery) queries.forEach(onTerminalQuery);
+      queries.length = 0;
+    };
 
     this.#ptyEmitter = new EventEmitter();
     this.#term.parser.registerOscHandler(IsTermOscPs, (data) => this._handleIsSequence(data));
@@ -105,10 +107,15 @@ export class ISTerm implements IPty {
     this.#shell = shell;
     this.#term.buffer.onBufferChange((buffer) => this.#ptyEmitter.emit(ISTermOnBufferChangeEvent, buffer.type));
 
-    this.#pty.onData((data) => {
+    this.#pty.onData((chunk) => {
+      const data = onTerminalQuery ? framer.push(chunk) : chunk;
+      if (!data) return;
+      const frame = { data };
+      this.#unparsed.add(frame);
       const parseTiming = startTiming();
       const cursorY = this.#term.buffer.active.cursorY;
       this.#term.write(data, () => {
+        if (!this.#unparsed.delete(frame)) return;
         if (data.includes(ansi.cursorHide)) {
           this.cursorHidden = true;
         }
@@ -124,6 +131,7 @@ export class ISTerm implements IPty {
             this.#pendingData.push(data);
           } else {
             this.#ptyEmitter.emit(ISTermOnDataEvent, data);
+            registerQueries();
           }
         } finally {
           endTiming("pty.parseData", parseTiming);
@@ -135,6 +143,7 @@ export class ISTerm implements IPty {
       this.#ptyEmitter.on(ISTermOnDataEvent, listener);
       this.#pendingData.forEach((data) => this.#ptyEmitter.emit(ISTermOnDataEvent, data));
       this.#pendingData.length = 0;
+      registerQueries();
       return {
         dispose: () => this.#ptyEmitter.removeListener(ISTermOnDataEvent, listener),
       };
@@ -238,10 +247,23 @@ export class ISTerm implements IPty {
     return this.#commandManager.getStateVersion();
   }
 
-  consumeCursorPositionQuery(): boolean {
-    if (this.#pendingCursorPositionReports === 0) return false;
-    this.#pendingCursorPositionReports -= 1;
-    return true;
+  async flushOutput(deadline: number): Promise<boolean> {
+    if (!this.#unparsed.size) return false;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+      this.#term.write("", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    // If xterm falls behind at exit, forward each remaining frame once, without repainting.
+    let mayHaveQueries = false;
+    for (const { data } of this.#unparsed) {
+      mayHaveQueries ||= data.includes("\x1b") || data.includes("\x9b") || data.includes("\x9d");
+      this.#ptyEmitter.emit(ISTermOnDataEvent, data);
+    }
+    this.#unparsed.clear();
+    return mayHaveQueries;
   }
 
   isAlternateBuffer(): boolean {
