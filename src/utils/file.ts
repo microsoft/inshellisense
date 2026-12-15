@@ -32,6 +32,12 @@ export const writeFileAtomic = async (filePath: string, data: string | Uint8Arra
     await fsAsync.rename(tempPath, filePath);
   } catch (e) {
     await fsAsync.rm(tempPath, { force: true });
+    // On Windows a concurrent writer can win the rename and leave us with EPERM.
+    const { code, syscall } = e as NodeJS.ErrnoException;
+    if (syscall === "rename" && code === "EPERM") {
+      const current = await readExistingFile(filePath);
+      if (current?.content.equals(content)) return;
+    }
     throw e;
   }
 };
