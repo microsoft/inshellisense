@@ -12,6 +12,7 @@ import util from "node:util";
 import { shellResourcesPath, initResourcesPath, usesLegacyResources, xdgConfigPath } from "./constants.js";
 import childProcess from "node:child_process";
 import log from "./log.js";
+import { writeFileAtomic } from "./file.js";
 
 const exec = util.promisify(childProcess.exec);
 const safeExec = async (command: string, options?: childProcess.ExecOptions) => {
@@ -134,8 +135,7 @@ export const createShellConfigs = async (initResourcesDirectory = initResourcesP
   for (const shell of supportedShells) {
     const shellConfigName = getShellConfigName(shell);
     if (shellConfigName == null) continue;
-    await fsAsync.mkdir(path.join(initResourcesDirectory, shell), { recursive: true });
-    await fsAsync.writeFile(path.join(initResourcesDirectory, shell, shellConfigName), getShellConfig(shell));
+    await writeFileAtomic(path.join(initResourcesDirectory, shell, shellConfigName), getShellConfig(shell));
   }
 };
 
