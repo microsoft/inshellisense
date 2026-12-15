@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import * as esbuild from "esbuild";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import crypto from "node:crypto";
 import { createWriteStream } from "node:fs";
 import fs from "node:fs";
@@ -75,11 +75,10 @@ const verifySha256 = async (filePath: string): Promise<void> => {
 const downloadNodeBinary = async (): Promise<string> => {
   const isWindows = process.platform === "win32";
   const platform = isWindows ? "win" : process.platform;
-  const ext = isWindows ? ".zip" : ".tar.gz";
-  const archiveName = `node-v${NODE_VERSION}-${platform}-${process.arch}${ext}`;
+  const archiveRoot = `node-v${NODE_VERSION}-${platform}-${process.arch}`;
+  const archiveName = `${archiveRoot}${isWindows ? ".zip" : ".tar.gz"}`;
   const archivePath = path.join(PKG_DIR, archiveName);
-  const extractedDir = path.join(PKG_DIR, path.basename(archiveName, ext));
-  const nodeBinary = isWindows ? path.join(extractedDir, "node.exe") : path.join(extractedDir, "bin", "node");
+  const nodeEntry = isWindows ? `${archiveRoot}/node.exe` : `${archiveRoot}/bin/node`;
 
   const url = `https://nodejs.org/dist/v${NODE_VERSION}/${archiveName}`;
   const response = await fetch(url);
@@ -95,15 +94,17 @@ const downloadNodeBinary = async (): Promise<string> => {
 
   await verifySha256(archivePath);
 
-  if (process.platform === "win32") {
-    execSync(`unzip -o "${archivePath}" -d "${PKG_DIR}"`, { stdio: "inherit" });
+  if (isWindows) {
+    // Git for Windows can put GNU tar ahead of Windows' ZIP-capable bsdtar on PATH.
+    const tar = path.join(process.env.SystemRoot!, "System32", "tar.exe");
+    execFileSync(tar, ["-xf", archivePath, "-C", PKG_DIR, nodeEntry], { stdio: "inherit" });
   } else {
     execSync(`tar -xzf "${archivePath}" -C "${PKG_DIR}"`, { stdio: "inherit" });
   }
 
   // Clean up archive
   fs.unlinkSync(archivePath);
-  return nodeBinary;
+  return path.join(PKG_DIR, nodeEntry);
 };
 
 const unsignBinary = (): void => {
