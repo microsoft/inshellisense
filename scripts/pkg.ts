@@ -49,9 +49,13 @@ const getVersion = (): string => {
 const readBundle = (): string => fs.readFileSync(BUNDLE_PATH, "utf-8");
 const writeBundle = (content: string): void => fs.writeFileSync(BUNDLE_PATH, content, "utf-8");
 
-const patchBundle = (search: string, replacement: string, description: string): void => {
+const patchBundle = (search: string | RegExp, replacement: string, description: string): void => {
   const content = readBundle();
-  writeBundle(content.replace(search, replacement));
+  const patched = content.replace(search, replacement);
+  if (patched === content) {
+    throw new Error(`Failed to patch bundle: ${description}`);
+  }
+  writeBundle(patched);
   console.log(`Patched: ${description}`);
 };
 
@@ -147,11 +151,11 @@ const bundleNodePtyWorker = async (): Promise<string> => {
 };
 
 const applyBundlePatches = async (): Promise<void> => {
-  // Patch native require
+  // Patch native require (esbuild may rename the parameter, e.g. name -> name2)
   patchBundle(
-    'return { dir, module: require(dir + "/" + name + ".node") };',
+    /return \{ dir, module: require\(dir \+ "\/" \+ (\w+) \+ "\.node"\) \};/,
     `var req = require("module").createRequire(__filename);
-    return { dir, module: req(dir + "/" + name + ".node") };`,
+    return { dir, module: req(dir + "/" + $1 + ".node") };`,
     "native require",
   );
 
