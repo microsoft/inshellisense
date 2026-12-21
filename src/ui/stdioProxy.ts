@@ -5,30 +5,31 @@ import readline from "node:readline";
 import { PassThrough } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 
+import { matchesQuery, type TerminalQuery } from "../isterm/terminalQueries.js";
 import * as ansi from "../utils/ansi.js";
 import type { KeyPressEvent } from "./suggestionManager.js";
-import { matchesQuery, type TerminalQuery } from "../isterm/terminalQueries.js";
 
 const ESCAPE_CODE_TIMEOUT = 50;
-export const responseTimeout = 1_000;
+export const RESPONSE_TIMEOUT = 1_000;
 const escape = "\x1b";
 const pasteStart = "\x1b[200~";
 const pasteEnd = "\x1b[201~";
-type InputRoute = () => ((data: string) => void) | undefined;
+
+type InputWriter = (data: string) => void;
 type Request = { selector: TerminalQuery; expires: number };
-type PendingInput = { text: string; since: number; until: number; requests: Request[]; key: string; keySince: number };
+type Prefix = { text: string; since: number; requests: Set<Request> };
+type PendingInput = Prefix & { until: number; interrupted?: Prefix };
 
-// Only a bare Escape or introducer uses the short keyboard window. Once a CSI
-// parameter has arrived, keep the same deadline even if a reply interrupts it.
-const prefixDeadline = (text: string, since: number) => since + (text.length <= 2 ? ESCAPE_CODE_TIMEOUT : responseTimeout);
+const prefixDeadline = ({ text, since }: Prefix) => since + (text.length <= 2 ? ESCAPE_CODE_TIMEOUT : RESPONSE_TIMEOUT);
 
 // eslint-disable-next-line no-control-regex
-const report = /\x1b(?:\[(?:(\?)\d+;\d+(?:;\d+)?|\d+;\d+)R|\](1[012]);rgb:[\da-fA-F]{1,4}\/[\da-fA-F]{1,4}\/[\da-fA-F]{1,4}(?:\x07|\x1b\\))/g;
+const report = /\x1b(?:\[(?:\?\d+;\d+(?:;\d+)?|\d+;\d+)R|\]1[012];rgb:(?:[\da-fA-F]{1,4}\/){2}[\da-fA-F]{1,4}(?:\x07|\x1b\\))/g;
 // eslint-disable-next-line no-control-regex
-const partialReport = /\x1b(?:\[\??[\d;]{0,20}|\](?:1|1[012](?:;[\da-fgr:/]{0,18}\x1b?)?)?)?$/i;
+const partialReport = /\x1b(?:\[\??[\d;]{0,20}|\](?:1[012]?|1[012];(?:r|rg|rgb|rgb:[\da-fA-F/]{0,14}\x1b?)?)?)?$/;
 // A terminal reply can arrive in the middle of a key or the bracketed-paste opener.
 // eslint-disable-next-line no-control-regex
 const partialKey = /\x1b{1,2}(?:\[[\d;]{0,20}|O\d?)?$/;
+
 // blocks win32 input mode, the kitty keyboard protocol and xterm modifyOtherKeys from upgrading input & breaking node's readline
 // eslint-disable-next-line no-control-regex
 const keyEncodingUpgrade = new RegExp("\\u001B\\[(?:\\?9001([hl])|\\?u|[=><][\\d;]*u|>[\\d;]*m)", "g");
@@ -60,7 +61,8 @@ const replaceBareLineFeeds = (output: string): string => {
 };
 
 type StdioProxyOptions = {
-  writeToPty?: (data: string) => void;
+  writeToPty?: InputWriter;
+  getRawInput?: () => InputWriter | undefined;
   onWin32InputMode?: (enabled: boolean) => void;
 };
 
@@ -69,7 +71,8 @@ export class StdioProxy {
   #pendingKeypressInput = "";
   #keypressInput = this.#createKeypressInput();
   readonly #decoder = new StringDecoder("utf8");
-  readonly #writeToPty: (data: string) => void;
+  readonly #writeToPty: InputWriter;
+  readonly #getRawInput: () => InputWriter | undefined;
   readonly #onWin32InputMode: (enabled: boolean) => void;
   readonly #requests = new Set<Request>();
   readonly #waiters = new Set<() => void>();
@@ -78,11 +81,12 @@ export class StdioProxy {
   #pasting = false;
   #pasteTail = "";
   #rawEscapeUntil = 0;
-  #lastColorQuery = -Infinity;
+  #colorReplyUntil = 0;
   #pendingOutput = "";
 
-  constructor({ writeToPty = () => {}, onWin32InputMode = () => {} }: StdioProxyOptions = {}) {
+  constructor({ writeToPty = () => {}, getRawInput = () => undefined, onWin32InputMode = () => {} }: StdioProxyOptions = {}) {
     this.#writeToPty = writeToPty;
+    this.#getRawInput = getRawInput;
     this.#onWin32InputMode = onWin32InputMode;
   }
 
@@ -92,9 +96,9 @@ export class StdioProxy {
 
   expectResponse(selector: TerminalQuery): void {
     const now = performance.now();
-    if (typeof selector === "number" && selector >= 10) this.#lastColorQuery = now;
+    if (selector !== 6 && selector !== "?6") this.#colorReplyUntil = now + 2 * RESPONSE_TIMEOUT;
     this.#expireRequests(now);
-    this.#requests.add({ selector, expires: now + responseTimeout });
+    this.#requests.add({ selector, expires: now + RESPONSE_TIMEOUT });
   }
 
   #expireRequests(now: number): void {
@@ -104,14 +108,15 @@ export class StdioProxy {
     }
   }
 
-  waitForResponses(limit = performance.now() + 2 * responseTimeout, unparsedUntil = 0): Promise<void> {
+  waitForResponses(limit: number, unparsed: boolean): Promise<void> {
+    const unparsedUntil = unparsed ? performance.now() + RESPONSE_TIMEOUT : 0;
     return new Promise((resolve) => {
       let timer: NodeJS.Timeout;
       const check = () => {
         clearTimeout(timer);
         let until = unparsedUntil;
         for (const request of this.#requests) until = Math.max(until, request.expires);
-        if (this.#partial?.requests.length) until = Math.max(until, this.#partial.until);
+        if (this.#partial?.requests.size) until = Math.max(until, this.#partial.until);
         const left = Math.min(limit, until) - performance.now();
         if (left > 0) timer = setTimeout(check, left);
         else {
@@ -124,40 +129,30 @@ export class StdioProxy {
     });
   }
 
-  handleInput(data: Buffer | string, route: InputRoute = () => undefined): void {
+  handleInput(data: Buffer | string): void {
     const decoded = typeof data === "string" ? this.#decoder.end() + data : this.#decoder.write(data);
     if (!decoded) return;
-    if (!this.#partial && !decoded.includes(escape)) return this.#keyboard(decoded, route);
+    if (!this.#partial && !decoded.includes(escape)) return this.#keyboard(decoded);
     const now = performance.now();
     this.#expireRequests(now);
-    this.#releaseDue(route, now);
+    this.#releaseDue(now);
     const held = this.#partial;
     this.#partial = undefined;
     clearTimeout(this.#timer);
     const input = (held?.text ?? "") + decoded;
-    let keys = held?.key ?? "";
+    let key = held?.interrupted?.text ?? "";
     let start = 0;
     for (const match of input.matchAll(report)) {
-      const before = keys + input.slice(start, match.index);
-      keys = before.match(partialKey)?.[0] ?? "";
-      this.#keyboard(before.slice(0, before.length - keys.length), route);
+      key = this.#flushBeforeReport(key + input.slice(start, match.index));
       start = match.index! + match[0].length;
       if (this.#pasting) {
-        this.#keyboard(keys + match[0], route);
-        keys = "";
-        continue;
-      }
-      const selector = match[2] ? Number(match[2]) : match[1] ? "?6" : 6;
-      // Only requests which existed when this report began can own its reply.
-      const candidates = match.index === 0 && held ? held.requests : this.#requests;
-      for (const request of candidates) {
-        if (request.selector !== selector) continue;
-        this.#requests.delete(request);
-        this.#writeToPty(match[0]);
-        break;
+        this.#keyboard(key + match[0]);
+        key = "";
+      } else {
+        this.#handleReport(match, held);
       }
     }
-    this.#finishInput(keys + input.slice(start), route, now, start === 0 || keys ? held : undefined);
+    this.#finishInput(key + input.slice(start), now, start === 0 || key ? held : undefined);
     this.#waiters.forEach((check) => check());
   }
 
@@ -196,12 +191,32 @@ export class StdioProxy {
     return input;
   }
 
-  #keyboard(input: string, route: InputRoute): void {
+  #flushBeforeReport(input: string): string {
+    const key = input.match(partialKey)?.[0] ?? "";
+    this.#keyboard(input.slice(0, input.length - key.length));
+    return key;
+  }
+
+  #handleReport(match: RegExpMatchArray, held?: PendingInput): void {
+    // A split reply can only answer requests that existed at its first byte.
+    const candidates = match.index === 0 && held ? held.requests : this.#requests;
+    for (const request of candidates) {
+      if (!matchesQuery(request.selector, match[0])) continue;
+      this.#requests.delete(request);
+      held?.requests.delete(request);
+      held?.interrupted?.requests.delete(request);
+      this.#writeToPty(match[0]);
+      return;
+    }
+  }
+
+  #keyboard(input: string): void {
     // Paste bytes, including report-looking text, bypass readline and suggestion bindings.
     while (input) {
       const marker = this.#pasting ? pasteEnd : pasteStart;
-      const raw = route();
-      const tail = this.#pasting || (raw && performance.now() < this.#rawEscapeUntil) ? this.#pasteTail : this.#pendingKeypressInput;
+      const raw = this.#getRawInput();
+      const rawEscape = raw && performance.now() < this.#rawEscapeUntil;
+      const tail = this.#pasting || rawEscape ? this.#pasteTail : this.#pendingKeypressInput;
       const combined = tail + input;
       const pos = combined.indexOf(marker);
       this.#pasteTail = "";
@@ -211,65 +226,75 @@ export class StdioProxy {
         return this.#writeInput(input, this.#pasting ? this.#writeToPty : raw);
       }
       const end = pos + marker.length - tail.length;
-      const before = Math.max(0, pos - tail.length);
-      if (!this.#pasting) this.#release(input.slice(0, before), route);
-      this.#writeInput(input.slice(this.#pasting ? 0 : before, end), this.#writeToPty);
+      const before = this.#pasting ? 0 : Math.max(0, pos - tail.length);
+      if (before) this.#release(input.slice(0, before));
+      this.#writeInput(input.slice(before, end), this.#writeToPty);
       this.#pasting = !this.#pasting;
       input = input.slice(end);
     }
   }
 
-  #finishInput(input: string, route: InputRoute, now: number, held?: PendingInput): void {
-    const suffix = input.match(partialReport)?.[0];
-    if (!suffix) return this.#keyboard(input, route);
-    const keys = input.slice(0, -suffix.length);
-    const interrupted = keys.match(partialKey)?.[0] ?? "";
-    this.#keyboard(keys.slice(0, keys.length - interrupted.length), route);
-    if (this.#pasting) return this.#keyboard(interrupted + suffix, route);
-    const continued = held && input === held.key + suffix && suffix.startsWith(held.text);
-    const requests = (continued ? held.requests : [...this.#requests]).filter(({ selector }) => matchesQuery(selector, suffix));
-    const raw = route();
-    if (suffix === escape && raw && !requests.length && !interrupted && !continued) {
-      this.#rawEscapeUntil = now + ESCAPE_CODE_TIMEOUT;
-      return this.#keyboard(suffix, route);
+  #prefix(text: string, now: number, previous?: Prefix): Prefix {
+    const continued = previous && text.startsWith(previous.text);
+    const requests = continued ? previous.requests : new Set(this.#requests);
+    for (const request of requests) {
+      if (!matchesQuery(request.selector, text)) requests.delete(request);
     }
-    if (suffix === "\x1b]" && !requests.length) return this.#writeInput(interrupted + suffix, raw);
-    const since = continued ? held.since : held?.key === input ? held.keySince : now;
-    const altBracket = suffix === "\x1b]1" && since - this.#lastColorQuery > 2 * responseTimeout;
-    const until = altBracket ? since + ESCAPE_CODE_TIMEOUT : prefixDeadline(suffix, since);
-    const keySince = held?.key ? held.keySince : held?.since ?? now;
-    this.#partial = { text: suffix, key: interrupted, keySince, since, until, requests };
-    this.#schedule(this.#partial, route);
+    return { text, since: continued ? previous.since : now, requests };
   }
 
-  #schedule({ key, keySince, text, until }: PendingInput, route: InputRoute): void {
+  #finishInput(input: string, now: number, held?: PendingInput): void {
+    const suffix = input.match(partialReport)?.[0];
+    if (!suffix) return this.#keyboard(input);
+    const keys = input.slice(0, -suffix.length);
+    const key = this.#flushBeforeReport(keys);
+    if (this.#pasting) return this.#keyboard(key + suffix);
+
+    // An interrupted key resumes with its original deadline and eligible requests.
+    const previousKey = held?.interrupted ?? held;
+    const previous = keys ? (keys === held?.interrupted?.text ? held : undefined) : previousKey;
+    const prefix = this.#prefix(suffix, now, previous);
+    if (suffix === escape && this.#getRawInput() && !prefix.requests.size && !key && !previous) {
+      this.#rawEscapeUntil = now + ESCAPE_CODE_TIMEOUT;
+      return this.#keyboard(suffix);
+    }
+
+    const interrupted = key ? this.#prefix(key, now, keys === key ? previousKey : undefined) : undefined;
+    const altBracket = suffix === "\x1b]1" && prefix.since >= this.#colorReplyUntil;
+    const until = altBracket ? prefix.since + ESCAPE_CODE_TIMEOUT : prefixDeadline(prefix);
+    this.#partial = { ...prefix, until, interrupted };
+    this.#schedule(this.#partial);
+  }
+
+  #schedule({ interrupted, text, until }: PendingInput): void {
     // A split reply must not extend the Escape window of a key it interrupted.
-    const next = key && text !== escape ? Math.min(prefixDeadline(key, keySince), until) : until;
-    this.#timer = setTimeout(() => this.#releaseDue(route, next), Math.max(0, next - performance.now()));
+    const next = interrupted && text !== escape ? Math.min(prefixDeadline(interrupted), until) : until;
+    this.#timer = setTimeout(() => this.#releaseDue(next), Math.max(0, next - performance.now()));
   }
 
-  #releaseDue(route: InputRoute, now: number): void {
+  #releaseDue(now: number): void {
     if (!this.#partial) return;
-    const { text, key, until, keySince } = this.#partial;
+    const { text, interrupted, until } = this.#partial;
     if (until <= now) {
       this.#partial = undefined;
-      this.#release(key + (text.startsWith("\x1b]") && text.includes(";") ? "" : text), route);
+      const incompleteColor = text.startsWith("\x1b]") && text.includes(";");
+      this.#release((interrupted?.text ?? "") + (incompleteColor ? "" : text));
       this.#waiters.forEach((check) => check());
-    } else if (key && text !== escape && prefixDeadline(key, keySince) <= now) {
-      this.#partial.key = "";
-      this.#release(key, route);
-      this.#schedule(this.#partial, route);
+    } else if (interrupted && text !== escape && prefixDeadline(interrupted) <= now) {
+      this.#partial.interrupted = undefined;
+      this.#release(interrupted.text);
+      this.#schedule(this.#partial);
     }
   }
 
-  #release(text: string, route: InputRoute): void {
-    const forward = route();
+  #release(text: string): void {
+    const forward = this.#getRawInput();
     if (!forward && !this.#pendingKeypressInput && (text === escape || text === escape + escape)) {
       this.#keypressListeners.forEach((listener) => listener(undefined, { sequence: text, name: "escape", ctrl: false, meta: true, shift: false }));
     } else this.#writeInput(text, forward);
   }
 
-  #writeInput(keypressInput: string, forwardInput?: (data: string) => void): void {
+  #writeInput(keypressInput: string, forwardInput?: InputWriter): void {
     if (!keypressInput) return;
     if (forwardInput != null) {
       const pending = this.#pendingKeypressInput;

@@ -6,19 +6,24 @@ import { setTimeout as delay } from "node:timers/promises";
 import { disableWin32InputMode, enableWin32InputMode, index } from "../../utils/ansi.js";
 import { StdioProxy } from "../../ui/stdioProxy.js";
 
-const createRouter = () => {
+const createRouter = (raw = false) => {
   const responses: string[] = [];
   const keypresses: string[] = [];
   const toggles: boolean[] = [];
+  const forwarded: string[] = [];
+  const forward = (data: string) => forwarded.push(data);
   const proxy = new StdioProxy({
     writeToPty: (data) => responses.push(data),
+    getRawInput: () => (raw ? forward : undefined),
     onWin32InputMode: (enabled) => toggles.push(enabled),
   });
   proxy.onKeypress((_value, key) => keypresses.push(key.sequence));
-  return { keypresses, proxy, responses, toggles };
+  const setRaw = (enabled: boolean) => {
+    raw = enabled;
+  };
+  return { forwarded, keypresses, proxy, responses, setRaw, toggles };
 };
 
-// Readline captures native timers, which Jest's fake timers cannot advance.
 test("emits a standalone Escape after the shortened timeout", async () => {
   const { keypresses, proxy } = createRouter();
   try {
@@ -56,10 +61,9 @@ test.each([
 });
 
 test("forwards raw Escape immediately without creating a keypress", () => {
-  const { keypresses, proxy } = createRouter();
-  const forwarded: string[] = [];
+  const { forwarded, keypresses, proxy } = createRouter(true);
 
-  proxy.handleInput("\u001B", () => (data) => forwarded.push(data));
+  proxy.handleInput("\u001B");
 
   expect(forwarded).toEqual(["\u001B"]);
   expect(keypresses).toEqual([]);
@@ -67,12 +71,13 @@ test("forwards raw Escape immediately without creating a keypress", () => {
 });
 
 test("transfers an incomplete key to the raw route without a delayed duplicate", async () => {
-  const { keypresses, proxy } = createRouter();
-  const forwarded: string[] = [];
+  const { forwarded, keypresses, proxy, setRaw } = createRouter();
   try {
     proxy.handleInput("a\u001B");
-    proxy.handleInput("[A", () => (data) => forwarded.push(data));
+    setRaw(true);
+    proxy.handleInput("[A");
     await delay(100);
+    setRaw(false);
     proxy.handleInput("\u001B[D");
 
     expect(forwarded).toEqual(["\u001B[A"]);
@@ -83,13 +88,11 @@ test("transfers an incomplete key to the raw route without a delayed duplicate",
 });
 
 test("keeps cursor reports separate from raw input across chunks", () => {
-  const { keypresses, proxy, responses } = createRouter();
-  const forwarded: string[] = [];
-  const forward = (data: string) => forwarded.push(data);
+  const { forwarded, keypresses, proxy, responses } = createRouter(true);
 
   proxy.expectResponse(6);
-  proxy.handleInput("a\u001B[2;", () => forward);
-  proxy.handleInput("7Rb", () => forward);
+  proxy.handleInput("a\u001B[2;");
+  proxy.handleInput("7Rb");
 
   expect(forwarded).toEqual(["a", "b"]);
   expect(responses).toEqual(["\u001B[2;7R"]);
@@ -98,13 +101,11 @@ test("keeps cursor reports separate from raw input across chunks", () => {
 });
 
 test("preserves split UTF-8 input on the raw route", () => {
-  const { keypresses, proxy } = createRouter();
-  const forwarded: string[] = [];
+  const { forwarded, keypresses, proxy } = createRouter(true);
   const input = Buffer.from("\u{1F680}");
-  const forward = (data: string) => forwarded.push(data);
 
-  proxy.handleInput(input.subarray(0, 2), () => forward);
-  proxy.handleInput(input.subarray(2), () => forward);
+  proxy.handleInput(input.subarray(0, 2));
+  proxy.handleInput(input.subarray(2));
 
   expect(forwarded).toEqual(["\u{1F680}"]);
   expect(keypresses).toEqual([]);
@@ -140,6 +141,34 @@ test("consumes private cursor-position reports", () => {
 
   expect(responses).toEqual(["\u001B[?2;7R"]);
   expect(keypresses).toEqual([]);
+});
+
+test("an interrupted prefix cannot reuse an answered request or claim a later one", () => {
+  const { keypresses, responses, proxy } = createRouter();
+  proxy.expectResponse(6);
+  proxy.handleInput("\x1b[1;");
+  proxy.handleInput("\x1b[2;7R");
+  proxy.handleInput("3Rx");
+
+  proxy.expectResponse(11);
+  proxy.handleInput("\x1b[1;");
+  proxy.handleInput("\x1b]11;rgb:f/");
+  proxy.expectResponse(6);
+  proxy.handleInput("f/f\x07");
+  proxy.handleInput("3R\x1b[4;5R");
+
+  expect(responses).toEqual(["\x1b[2;7R", "\x1b]11;rgb:f/f/f\x07", "\x1b[4;5R"]);
+  expect(keypresses).toEqual(["x"]);
+});
+
+test("a split color reply cannot claim a newer request or leak into keyboard input", () => {
+  const { keypresses, responses, proxy } = createRouter();
+  proxy.handleInput("\x1b]");
+  proxy.expectResponse(11);
+  proxy.handleInput("11;rgb:0/0/0\x07a\x1b]11;rgb:f/f/f\x1b\\");
+
+  expect(responses).toEqual(["\x1b]11;rgb:f/f/f\x1b\\"]);
+  expect(keypresses).toEqual(["a"]);
 });
 
 test("keeps regular CSI key sequences in readline", () => {

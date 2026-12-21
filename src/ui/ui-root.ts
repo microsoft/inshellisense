@@ -11,7 +11,7 @@ import { endTiming, incrementMetric, startTiming } from "../utils/performance.js
 import type { KeyPressEvent } from "./suggestionManager.js";
 import { BatchScheduler } from "./batchScheduler.js";
 import { SuggestionRenderer } from "./suggestionRenderer.js";
-import { responseTimeout, StdioProxy } from "./stdioProxy.js";
+import { RESPONSE_TIMEOUT, StdioProxy } from "./stdioProxy.js";
 
 const writeOutput = (data: string) => {
   if (data.length === 0) return;
@@ -26,9 +26,16 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   const writeToPty = (data: string) => {
     if (!exited) term.write(data);
   };
-  const stdio = new StdioProxy({ writeToPty });
-  const onTerminalQuery = stdio.expectResponse.bind(stdio);
-  const term = await isterm.default.spawn(program, { shell, rows: process.stdout.rows, cols: process.stdout.columns, underTest, login, onTerminalQuery });
+  const forwardInput = (data: string) => writeToPty(normalizeBackspace(data, shell));
+  const stdio = new StdioProxy({ writeToPty, getRawInput: () => (term.isAlternateBuffer() ? forwardInput : undefined) });
+  const term = await isterm.default.spawn(program, {
+    shell,
+    rows: process.stdout.rows,
+    cols: process.stdout.columns,
+    underTest,
+    login,
+    onTerminalQuery: (query) => stdio.expectResponse(query),
+  });
   const suggestions = new SuggestionManager(term, shell);
   const renderer = new SuggestionRenderer(term, suggestions, writeOutput);
   let commandStateVersion = term.getCommandStateVersion();
@@ -36,9 +43,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
 
   const stdinStartedInRawMode = process.stdin.isRaw;
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
-  const forwardInput = (data: string) => writeToPty(normalizeBackspace(data, shell));
-  const inputRoute = () => (term.isAlternateBuffer() ? forwardInput : undefined);
-  const handleInput = (data: Buffer | string) => stdio.handleInput(data, inputRoute);
+  const handleInput = (data: Buffer | string) => stdio.handleInput(data);
   process.stdin.on("data", handleInput);
   writeOutput(ansi.clearTerminal);
 
@@ -61,8 +66,9 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   term.onData((data) => {
     const dataTiming = startTiming();
     try {
-      if (exited) return writeOutput(stdio.handleOutput(data));
-      renderer.renderPtyData(stdio.handleOutput(data), backspaceEchoPending);
+      const output = stdio.handleOutput(data);
+      if (exited) return writeOutput(output);
+      renderer.renderPtyData(output, backspaceEchoPending);
 
       if (term.isAlternateBuffer()) {
         commandStateVersion = term.getCommandStateVersion();
@@ -115,9 +121,9 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
     suggestions.invalidate();
     renderer.dispose();
     process.stdout.removeListener("resize", handleResize);
-    const deadline = performance.now() + 2 * responseTimeout;
-    const unparsed = await term.flushOutput(deadline - responseTimeout);
-    await stdio.waitForResponses(deadline, unparsed ? performance.now() + responseTimeout : 0);
+    const parseDeadline = performance.now() + RESPONSE_TIMEOUT;
+    const unparsed = await term.flushOutput(parseDeadline);
+    await stdio.waitForResponses(parseDeadline + RESPONSE_TIMEOUT, unparsed);
     process.stdin.removeListener("data", handleInput);
     writeOutput(stdio.dispose());
     if (process.stdin.isTTY && !stdinStartedInRawMode) process.stdin.setRawMode(false);
