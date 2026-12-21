@@ -162,3 +162,43 @@ jobs:
           done
 
           npm publish "${base_package[0]}" --access public --tag "$NPM_TAG"
+
+  update-homebrew:
+    name: Prepare Homebrew formula update
+    if: github.event_name == 'release'
+    needs: [validate, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Update Homebrew formula
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          gh release view "$RELEASE_TAG" --json assets |
+            node .github/scripts/release/update-homebrew-formula.mjs "$VERSION"
+
+      - name: Push Homebrew update branch
+        shell: bash
+        run: |
+          if git diff --quiet -- Formula/inshellisense.rb; then
+            echo "Homebrew formula is already up to date."
+            exit 0
+          fi
+
+          branch="homebrew-update/$RELEASE_TAG-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add Formula/inshellisense.rb
+          git commit -s -m "chore(homebrew): update formula to $RELEASE_TAG"
+          git push origin "$branch"
+          echo "[Create a Homebrew formula PR for $RELEASE_TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
