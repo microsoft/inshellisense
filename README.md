@@ -63,6 +63,8 @@ is init xonsh >> ~/.xonshrc
 is init nu | save $nu.env-path --append
 ```
 
+If you set `ZDOTDIR` to another directory, an interactive zsh normally reads the `.zshrc` there at startup, so add the plugin to that file instead. For example, if `ZDOTDIR` is `~/.config/zsh`, run `is init zsh >> ~/.config/zsh/.zshrc` (the directory must already exist).
+
 > [!NOTE]  
 > When updating your shell configuration in the future, make sure the inshellisense plugin is the last command in the file. Including commands after it may break the configuration (ex. initializing your shell plugin manager after the inshellisense plugin)
 
