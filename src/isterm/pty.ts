@@ -92,6 +92,12 @@ export class ISTerm implements IPty {
     const queries = onTerminalQuery && new TerminalQueries(this.#term.parser, onTerminalQuery);
 
     this.#ptyEmitter = new EventEmitter();
+    for (const final of ["h", "l"]) {
+      this.#term.parser.registerCsiHandler({ prefix: "?", final }, (params) => {
+        if (params.includes(25)) this.cursorHidden = final === "l";
+        return false;
+      });
+    }
     this.#term.parser.registerOscHandler(IsTermOscPs, (data) => this._handleIsSequence(data));
     this.#commandManager = new CommandManager(this.#term, shell);
     this.#shell = shell;
@@ -107,12 +113,6 @@ export class ISTerm implements IPty {
       const cursorY = this.#term.buffer.active.cursorY;
       this.#term.write(data, () => {
         if (!this.#unparsed.delete(frame)) return;
-        if (data.includes(ansi.cursorHide)) {
-          this.cursorHidden = true;
-        }
-        if (data.includes(ansi.cursorShow)) {
-          this.cursorHidden = false;
-        }
         const newCursorY = this.#term.buffer.active.cursorY;
         this.cursorShift = newCursorY > cursorY ? newCursorY - cursorY : 0;
         log.debug({ msg: "parsing data", data, bytes: Uint8Array.from([...data].map((c) => c.charCodeAt(0))) });

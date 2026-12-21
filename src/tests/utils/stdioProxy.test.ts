@@ -2,7 +2,9 @@
 // Licensed under the MIT License.
 
 import { setTimeout as delay } from "node:timers/promises";
+import xterm from "@xterm/headless";
 
+import { TerminalQueries, type TerminalQuery } from "../../isterm/terminalQueries.js";
 import { disableWin32InputMode, enableWin32InputMode, index } from "../../utils/ansi.js";
 import { StdioProxy } from "../../ui/stdioProxy.js";
 
@@ -178,6 +180,32 @@ test("keeps regular CSI key sequences in readline", () => {
 
   expect(responses).toEqual([]);
   expect(keypresses).toEqual(["\u001B[A"]);
+});
+
+test("only the host answers cursor queries, while xterm still handles other status requests", async () => {
+  const terminal = new xterm.Terminal({ allowProposedApi: true });
+  const host: TerminalQuery[] = [];
+  const replies: string[] = [];
+  const queries = new TerminalQueries(terminal.parser, (query) => host.push(query));
+  terminal.onData((data) => replies.push(data));
+  try {
+    for (const chunk of ["\x1b[6", "n\x1b[?6n\x1b[5n"]) {
+      await new Promise<void>((resolve) => terminal.write(queries.frame(chunk), resolve));
+    }
+    expect(host).toEqual([]);
+    queries.delivered();
+    expect(host).toEqual([6, "?6"]);
+    expect(replies).toEqual(["\x1b[0n"]);
+  } finally {
+    terminal.dispose();
+  }
+});
+
+test("keeps split cursor controls intact across repaints", () => {
+  const { proxy } = createRouter();
+  expect(proxy.handleOutput("before\x1b[?2")).toBe("before");
+  expect(proxy.handleOutput("5l\x1b[6")).toBe("\x1b[?25l");
+  expect(proxy.handleOutput("n")).toBe("\x1b[6n");
 });
 
 test("captures outbound Win32 input mode toggles", () => {

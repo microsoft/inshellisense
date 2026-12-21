@@ -30,20 +30,13 @@ const partialReport = /\x1b(?:\[\??[\d;]{0,20}|\](?:1[012]?|1[012];(?:r|rg|rgb|r
 // eslint-disable-next-line no-control-regex
 const partialKey = /\x1b{1,2}(?:\[[\d;]{0,20}|O\d?)?$/;
 
-// blocks win32 input mode, the kitty keyboard protocol and xterm modifyOtherKeys from upgrading input & breaking node's readline
+// Keep Win32 input mode, Kitty keyboard and modifyOtherKeys out of readline.
 // eslint-disable-next-line no-control-regex
-const keyEncodingUpgrade = new RegExp("\\u001B\\[(?:\\?9001([hl])|\\?u|[=><][\\d;]*u|>[\\d;]*m)", "g");
-// a trailing portion of a key encoding upgrade
+const keyEncodingUpgrade = /\x1b\[(?:\?9001([hl])|\?u|[=><][\d;]*u|>[\d;]*m)/g;
+// xterm parses split CSI sequences, but a repaint must not split them on the host.
 // eslint-disable-next-line no-control-regex
-const partialKeyEncodingUpgrade = new RegExp("^\\u001B(?:\\[(?:\\?(?:9(?:0(?:0(?:1)?)?)?)?|[=><][\\d;]*)?)?$");
+const partialCsi = /\x1b(?:\[[0-?]{0,256}[ -/]{0,2})?$/;
 const carriageReturn = "\r".charCodeAt(0);
-
-const getPartialKeyEncodingUpgrade = (input: string): string => {
-  const sequenceStart = input.lastIndexOf("\u001B");
-  if (sequenceStart === -1) return "";
-  const suffix = input.slice(sequenceStart);
-  return partialKeyEncodingUpgrade.test(suffix) ? suffix : "";
-};
 
 const replaceBareLineFeeds = (output: string): string => {
   let feed = output.indexOf("\n");
@@ -158,8 +151,8 @@ export class StdioProxy {
 
   handleOutput(data: string): string {
     const input = this.#pendingOutput + data;
-    this.#pendingOutput = getPartialKeyEncodingUpgrade(input);
-    const completeInput = this.#pendingOutput.length === 0 ? input : input.slice(0, -this.#pendingOutput.length);
+    this.#pendingOutput = input.match(partialCsi)?.[0] ?? "";
+    const completeInput = input.slice(0, input.length - this.#pendingOutput.length);
 
     return replaceBareLineFeeds(
       completeInput.replace(keyEncodingUpgrade, (_sequence, win32Mode?: string) => {

@@ -1,14 +1,14 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import type { IParser } from "@xterm/xterm";
+import type { IParser } from "@xterm/headless";
 
 const colors = [10, 11, 12] as const;
 export type TerminalQuery = 6 | "?6" | (typeof colors)[number];
 
-// Buffer only short, unfinished query candidates, not arbitrary terminal strings.
+// xterm ends OSC on ESC, but the host needs the following backslash before it can reply.
 // eslint-disable-next-line no-control-regex
-const partialHostQuery = /\x1b(?:\[\??6?|\](?:1|1[012](?:;[^\x00-\x1f\x7f-\x9f]{0,256}\x1b?)?)?)?$/;
+const partialColorQuery = /\x1b(?:\](?:1|1[012](?:;[^\x00-\x1f\x7f-\x9f]{0,256}\x1b?)?)?)?$/;
 
 export class TerminalQueries {
   readonly #onQuery: (query: TerminalQuery) => void;
@@ -19,8 +19,9 @@ export class TerminalQueries {
     this.#onQuery = onQuery;
     for (const prefix of ["", "?"]) {
       parser.registerCsiHandler({ prefix, final: "n" }, (params) => {
-        if (params[0] === 6) this.#pending.push(prefix === "?" ? "?6" : 6);
-        return false;
+        if (params[0] !== 6) return false;
+        this.#pending.push(prefix === "?" ? "?6" : 6);
+        return true;
       });
     }
     colors.forEach((color, start) => {
@@ -30,14 +31,14 @@ export class TerminalQueries {
         values.forEach((value, i) => {
           if (value === "?") this.#pending.push(colors[start + i]);
         });
-        return false;
+        return values.every((value) => value === "?");
       });
     });
   }
 
   frame(data: string): string {
     const input = this.#partial + data;
-    this.#partial = input.match(partialHostQuery)?.[0] ?? "";
+    this.#partial = input.match(partialColorQuery)?.[0] ?? "";
     return this.#partial ? input.slice(0, -this.#partial.length) : input;
   }
 
