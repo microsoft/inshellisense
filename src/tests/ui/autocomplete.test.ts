@@ -21,7 +21,7 @@ describe("configured description layout", () => {
   beforeAll(async () => {
     home = await fs.mkdtemp(path.join(os.tmpdir(), "inshellisense-popup-"));
     const resources = path.join(home, ".inshellisense");
-    await unpackResources(resources);
+    await unpackResources(resources, process.cwd());
     const spec = {
       name: "git",
       subcommands: Array.from({ length: 5 }, (_, index) => ({

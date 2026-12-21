@@ -15,7 +15,7 @@ const shell =
 const metricsPath = path.join(os.tmpdir(), `inshellisense-perf-${process.pid}.json`);
 const enter = "\r";
 
-await unpackResources();
+await unpackResources(undefined, process.cwd());
 
 const result = await new Promise<Record<string, unknown>>((resolve, reject) => {
   const startedAt = performance.now();

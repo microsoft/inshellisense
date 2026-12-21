@@ -51,6 +51,7 @@ const writeBundle = (content: string): void => fs.writeFileSync(BUNDLE_PATH, con
 
 const patchBundle = (search: string, replacement: string, description: string): void => {
   const content = readBundle();
+  if (!content.includes(search)) throw new Error(`Bundle patch did not match: ${description}`);
   writeBundle(content.replace(search, replacement));
   console.log(`Patched: ${description}`);
 };
@@ -147,11 +148,10 @@ const bundleNodePtyWorker = async (): Promise<string> => {
 };
 
 const applyBundlePatches = async (): Promise<void> => {
-  // Patch native require
+  // esbuild can rename the module name parameter, so match only the start of the call.
   patchBundle(
-    'return { dir, module: require(dir + "/" + name + ".node") };',
-    `var req = require("module").createRequire(__filename);
-    return { dir, module: req(dir + "/" + name + ".node") };`,
+    'return { dir, module: require(dir + "/"',
+    'return { dir, module: require("module").createRequire(__filename)(dir + "/"',
     "native require",
   );
 

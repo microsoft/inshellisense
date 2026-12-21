@@ -28,8 +28,9 @@ is init
 
 ```shell
 npm install -g @microsoft/inshellisense # OR brew upgrade inshellisense
-is reinit
 ```
+
+inshellisense refreshes its generated resources automatically the first time a new version starts. Run `is reinit` to fully regenerate the resources.
 
 ### Quickstart
 
