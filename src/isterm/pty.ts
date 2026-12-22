@@ -6,27 +6,29 @@ import process from "node:process";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+
+import pty from "node-pty";
+import type { IPty, IEvent } from "node-pty";
+import { Shell, userZdotdir, zdotdir } from "../utils/shell.js";
+import { IsTermOscPs, IstermOscPt, IstermPromptStart, IstermPromptEnd } from "../utils/ansi.js";
 import xterm from "@xterm/headless";
 import type { IBuffer, IBufferCell } from "@xterm/xterm";
-import { Unicode11Addon } from "@xterm/addon-unicode11";
-import pty, { type IPty, type IEvent } from "node-pty";
-import styles from "ansi-styles";
-import { Command } from "commander";
-import which from "which";
-
-import { CommandManager, CommandState } from "./commandManager.js";
-import { TerminalQueries, type TerminalQuery } from "./terminalQueries.js";
-import log from "../utils/log.js";
-import { gitBashPath, Shell, userZdotdir, zdotdir } from "../utils/shell.js";
-import { IsTermOscPs, IstermOscPt, IstermPromptStart, IstermPromptEnd } from "../utils/ansi.js";
-import * as ansi from "../utils/ansi.js";
-import { shellResourcesPath } from "../utils/constants.js";
-import { endTiming, startTiming } from "../utils/performance.js";
 
 interface ICellData extends IBufferCell {
   extended: { underlineStyle: number };
   hasExtendedAttrs(): number;
 }
+import { CommandManager, CommandState } from "./commandManager.js";
+import { trackTerminalQueries, type TerminalQuery } from "./terminalQueries.js";
+import log from "../utils/log.js";
+import { gitBashPath } from "../utils/shell.js";
+import styles from "ansi-styles";
+import * as ansi from "../utils/ansi.js";
+import { Command } from "commander";
+import which from "which";
+import { shellResourcesPath } from "../utils/constants.js";
+import { endTiming, startTiming } from "../utils/performance.js";
 
 const ISTermOnDataEvent = "data";
 const ISTermOnBufferChangeEvent = "bufferChange";
@@ -89,7 +91,7 @@ export class ISTerm implements IPty {
     this.#term = new xterm.Terminal({ allowProposedApi: true, rows, cols });
     this.#term.loadAddon(unicode11Addon);
     this.#term.unicode.activeVersion = "11";
-    const queries = onTerminalQuery && new TerminalQueries(this.#term.parser, onTerminalQuery);
+    const queries = onTerminalQuery && trackTerminalQueries(this.#term.parser, onTerminalQuery);
 
     this.#ptyEmitter = new EventEmitter();
     for (const final of ["h", "l"]) {
@@ -128,7 +130,7 @@ export class ISTerm implements IPty {
 
     this.onData = (listener) => {
       this.#ptyEmitter.on(ISTermOnDataEvent, listener);
-      pendingData.forEach(listener);
+      for (const data of pendingData) listener(data);
       pendingData.length = 0;
       queries?.delivered();
       return {

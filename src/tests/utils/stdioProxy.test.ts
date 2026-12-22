@@ -4,26 +4,20 @@
 import { setTimeout as delay } from "node:timers/promises";
 import xterm from "@xterm/headless";
 
-import { TerminalQueries, type TerminalQuery } from "../../isterm/terminalQueries.js";
+import { trackTerminalQueries, type TerminalQuery } from "../../isterm/terminalQueries.js";
 import { disableWin32InputMode, enableWin32InputMode, index } from "../../utils/ansi.js";
 import { StdioProxy } from "../../ui/stdioProxy.js";
 
-const createRouter = (raw = false) => {
+const createRouter = () => {
   const responses: string[] = [];
   const keypresses: string[] = [];
   const toggles: boolean[] = [];
-  const forwarded: string[] = [];
-  const forward = (data: string) => forwarded.push(data);
   const proxy = new StdioProxy({
     writeToPty: (data) => responses.push(data),
-    getRawInput: () => (raw ? forward : undefined),
     onWin32InputMode: (enabled) => toggles.push(enabled),
   });
   proxy.onKeypress((_value, key) => keypresses.push(key.sequence));
-  const setRaw = (enabled: boolean) => {
-    raw = enabled;
-  };
-  return { forwarded, keypresses, proxy, responses, setRaw, toggles };
+  return { keypresses, proxy, responses, toggles };
 };
 
 test("emits a standalone Escape after the shortened timeout", async () => {
@@ -63,8 +57,10 @@ test.each([
 });
 
 test("forwards raw Escape immediately without creating a keypress", () => {
-  const { forwarded, keypresses, proxy } = createRouter(true);
+  const { keypresses, proxy } = createRouter();
+  const forwarded: string[] = [];
 
+  proxy.rawInput = (data) => forwarded.push(data);
   proxy.handleInput("\u001B");
 
   expect(forwarded).toEqual(["\u001B"]);
@@ -73,13 +69,14 @@ test("forwards raw Escape immediately without creating a keypress", () => {
 });
 
 test("transfers an incomplete key to the raw route without a delayed duplicate", async () => {
-  const { forwarded, keypresses, proxy, setRaw } = createRouter();
+  const { keypresses, proxy } = createRouter();
+  const forwarded: string[] = [];
   try {
     proxy.handleInput("a\u001B");
-    setRaw(true);
+    proxy.rawInput = (data) => forwarded.push(data);
     proxy.handleInput("[A");
     await delay(100);
-    setRaw(false);
+    proxy.rawInput = undefined;
     proxy.handleInput("\u001B[D");
 
     expect(forwarded).toEqual(["\u001B[A"]);
@@ -90,7 +87,9 @@ test("transfers an incomplete key to the raw route without a delayed duplicate",
 });
 
 test("keeps cursor reports separate from raw input across chunks", () => {
-  const { forwarded, keypresses, proxy, responses } = createRouter(true);
+  const { keypresses, proxy, responses } = createRouter();
+  const forwarded: string[] = [];
+  proxy.rawInput = (data: string) => forwarded.push(data);
 
   proxy.expectResponse(6);
   proxy.handleInput("a\u001B[2;");
@@ -103,8 +102,10 @@ test("keeps cursor reports separate from raw input across chunks", () => {
 });
 
 test("preserves split UTF-8 input on the raw route", () => {
-  const { forwarded, keypresses, proxy } = createRouter(true);
+  const { keypresses, proxy } = createRouter();
+  const forwarded: string[] = [];
   const input = Buffer.from("\u{1F680}");
+  proxy.rawInput = (data: string) => forwarded.push(data);
 
   proxy.handleInput(input.subarray(0, 2));
   proxy.handleInput(input.subarray(2));
@@ -186,7 +187,7 @@ test("only the host answers cursor queries, while xterm still handles other stat
   const terminal = new xterm.Terminal({ allowProposedApi: true });
   const host: TerminalQuery[] = [];
   const replies: string[] = [];
-  const queries = new TerminalQueries(terminal.parser, (query) => host.push(query));
+  const queries = trackTerminalQueries(terminal.parser, (query) => host.push(query));
   terminal.onData((data) => replies.push(data));
   try {
     for (const chunk of ["\x1b[6", "n\x1b[?6n\x1b[5n"]) {

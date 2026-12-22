@@ -26,16 +26,9 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   const writeToPty = (data: string) => {
     if (!exited) term.write(data);
   };
-  const forwardInput = (data: string) => writeToPty(normalizeBackspace(data, shell));
-  const stdio = new StdioProxy({ writeToPty, getRawInput: () => (term.isAlternateBuffer() ? forwardInput : undefined) });
-  const term = await isterm.default.spawn(program, {
-    shell,
-    rows: process.stdout.rows,
-    cols: process.stdout.columns,
-    underTest,
-    login,
-    onTerminalQuery: (query) => stdio.expectResponse(query),
-  });
+  const stdio = new StdioProxy({ writeToPty });
+  const onTerminalQuery = stdio.expectResponse.bind(stdio);
+  const term = await isterm.default.spawn(program, { shell, rows: process.stdout.rows, cols: process.stdout.columns, underTest, login, onTerminalQuery });
   const suggestions = new SuggestionManager(term, shell);
   const renderer = new SuggestionRenderer(term, suggestions, writeOutput);
   let commandStateVersion = term.getCommandStateVersion();
@@ -43,6 +36,8 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
 
   const stdinStartedInRawMode = process.stdin.isRaw;
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  const forwardInput = (data: string) => writeToPty(normalizeBackspace(data, shell));
+  if (term.isAlternateBuffer()) stdio.rawInput = forwardInput;
   const handleInput = (data: Buffer | string) => stdio.handleInput(data);
   process.stdin.on("data", handleInput);
   writeOutput(ansi.clearTerminal);
@@ -57,8 +52,8 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
     (error) => log.debug({ msg: "suggestion update failed", error: error instanceof Error ? error.message : error }),
   );
 
-  term.onBufferChange(async (bufferType) => {
-    if (exited) return;
+  const bufferChange = term.onBufferChange(async (bufferType) => {
+    stdio.rawInput = bufferType === "alternate" ? forwardInput : undefined;
     await renderer.handleBufferChange(bufferType);
     backspaceEchoPending = false;
   });
@@ -91,10 +86,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   stdio.onKeypress((...keyPress: KeyPressEvent) => {
     if (exited) return;
     const press = keyPress[1];
-    if (term.isAlternateBuffer()) {
-      forwardInput(press.sequence);
-      return;
-    }
+    if (stdio.rawInput) return stdio.rawInput(press.sequence);
 
     switch (suggestions.update(press, renderer.hasVisibleSuggestions)) {
       case "consume":
@@ -118,6 +110,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   process.stdout.on("resize", handleResize);
   term.onExit(async ({ exitCode }) => {
     exited = true;
+    bufferChange.dispose();
     suggestions.invalidate();
     renderer.dispose();
     process.stdout.removeListener("resize", handleResize);
