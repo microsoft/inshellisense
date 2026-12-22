@@ -2,7 +2,9 @@
 // Licensed under the MIT License.
 
 import { setTimeout as delay } from "node:timers/promises";
+import xterm from "@xterm/headless";
 
+import { trackTerminalQueries, type TerminalQuery } from "../../isterm/terminalQueries.js";
 import { disableWin32InputMode, enableWin32InputMode, index } from "../../utils/ansi.js";
 import { StdioProxy } from "../../ui/stdioProxy.js";
 
@@ -11,14 +13,13 @@ const createRouter = () => {
   const keypresses: string[] = [];
   const toggles: boolean[] = [];
   const proxy = new StdioProxy({
-    onCursorPositionReport: (data) => responses.push(data),
+    writeToPty: (data) => responses.push(data),
     onWin32InputMode: (enabled) => toggles.push(enabled),
   });
   proxy.onKeypress((_value, key) => keypresses.push(key.sequence));
   return { keypresses, proxy, responses, toggles };
 };
 
-// Readline captures native timers, which Jest's fake timers cannot advance.
 test("emits a standalone Escape after the shortened timeout", async () => {
   const { keypresses, proxy } = createRouter();
   try {
@@ -59,7 +60,8 @@ test("forwards raw Escape immediately without creating a keypress", () => {
   const { keypresses, proxy } = createRouter();
   const forwarded: string[] = [];
 
-  proxy.handleInput("\u001B", (data) => forwarded.push(data));
+  proxy.rawInput = (data) => forwarded.push(data);
+  proxy.handleInput("\u001B");
 
   expect(forwarded).toEqual(["\u001B"]);
   expect(keypresses).toEqual([]);
@@ -71,8 +73,10 @@ test("transfers an incomplete key to the raw route without a delayed duplicate",
   const forwarded: string[] = [];
   try {
     proxy.handleInput("a\u001B");
-    proxy.handleInput("[A", (data) => forwarded.push(data));
+    proxy.rawInput = (data) => forwarded.push(data);
+    proxy.handleInput("[A");
     await delay(100);
+    proxy.rawInput = undefined;
     proxy.handleInput("\u001B[D");
 
     expect(forwarded).toEqual(["\u001B[A"]);
@@ -85,10 +89,11 @@ test("transfers an incomplete key to the raw route without a delayed duplicate",
 test("keeps cursor reports separate from raw input across chunks", () => {
   const { keypresses, proxy, responses } = createRouter();
   const forwarded: string[] = [];
-  const forward = (data: string) => forwarded.push(data);
+  proxy.rawInput = (data: string) => forwarded.push(data);
 
-  proxy.handleInput("a\u001B[2;", forward);
-  proxy.handleInput("7Rb", forward);
+  proxy.expectResponse(6);
+  proxy.handleInput("a\u001B[2;");
+  proxy.handleInput("7Rb");
 
   expect(forwarded).toEqual(["a", "b"]);
   expect(responses).toEqual(["\u001B[2;7R"]);
@@ -100,10 +105,10 @@ test("preserves split UTF-8 input on the raw route", () => {
   const { keypresses, proxy } = createRouter();
   const forwarded: string[] = [];
   const input = Buffer.from("\u{1F680}");
-  const forward = (data: string) => forwarded.push(data);
+  proxy.rawInput = (data: string) => forwarded.push(data);
 
-  proxy.handleInput(input.subarray(0, 2), forward);
-  proxy.handleInput(input.subarray(2), forward);
+  proxy.handleInput(input.subarray(0, 2));
+  proxy.handleInput(input.subarray(2));
 
   expect(forwarded).toEqual(["\u{1F680}"]);
   expect(keypresses).toEqual([]);
@@ -113,6 +118,7 @@ test("preserves split UTF-8 input on the raw route", () => {
 test("consumes cursor-position reports without creating keypresses", () => {
   const { keypresses, responses, proxy } = createRouter();
 
+  proxy.expectResponse(6);
   proxy.handleInput(Buffer.from("\u001B[2;7R"));
 
   expect(responses).toEqual(["\u001B[2;7R"]);
@@ -122,6 +128,7 @@ test("consumes cursor-position reports without creating keypresses", () => {
 test("handles cursor-position reports split across chunks", () => {
   const { keypresses, responses, proxy } = createRouter();
 
+  proxy.expectResponse(6);
   proxy.handleInput(Buffer.from("\u001B[2;"));
   proxy.handleInput(Buffer.from("7R"));
 
@@ -132,10 +139,39 @@ test("handles cursor-position reports split across chunks", () => {
 test("consumes private cursor-position reports", () => {
   const { keypresses, responses, proxy } = createRouter();
 
-  proxy.handleInput(Buffer.from("\u001B[?2;7R"));
+  proxy.expectResponse("?6");
+  proxy.handleInput(Buffer.from("\u001B[2;7R\u001B[?2;7R"));
 
   expect(responses).toEqual(["\u001B[?2;7R"]);
   expect(keypresses).toEqual([]);
+});
+
+test("an interrupted prefix cannot reuse an answered request or claim a later one", () => {
+  const { keypresses, responses, proxy } = createRouter();
+  proxy.expectResponse(6);
+  proxy.handleInput("\x1b[1;");
+  proxy.handleInput("\x1b[2;7R");
+  proxy.handleInput("3Rx");
+
+  proxy.expectResponse(11);
+  proxy.handleInput("\x1b[1;");
+  proxy.handleInput("\x1b]11;rgb:f/");
+  proxy.expectResponse(6);
+  proxy.handleInput("f/f\x07");
+  proxy.handleInput("3R\x1b[4;5R");
+
+  expect(responses).toEqual(["\x1b[2;7R", "\x1b]11;rgb:f/f/f\x07", "\x1b[4;5R"]);
+  expect(keypresses).toEqual(["x"]);
+});
+
+test("a split color reply cannot claim a newer request or leak into keyboard input", () => {
+  const { keypresses, responses, proxy } = createRouter();
+  proxy.handleInput("\x1b]");
+  proxy.expectResponse(11);
+  proxy.handleInput("11;rgb:0/0/0\x07a\x1b]11;rgb:f/f/f\x1b\\");
+
+  expect(responses).toEqual(["\x1b]11;rgb:f/f/f\x1b\\"]);
+  expect(keypresses).toEqual(["a"]);
 });
 
 test("keeps regular CSI key sequences in readline", () => {
@@ -145,6 +181,32 @@ test("keeps regular CSI key sequences in readline", () => {
 
   expect(responses).toEqual([]);
   expect(keypresses).toEqual(["\u001B[A"]);
+});
+
+test("only the host answers cursor queries, while xterm still handles other status requests", async () => {
+  const terminal = new xterm.Terminal({ allowProposedApi: true });
+  const host: TerminalQuery[] = [];
+  const replies: string[] = [];
+  const queries = trackTerminalQueries(terminal.parser, (query) => host.push(query));
+  terminal.onData((data) => replies.push(data));
+  try {
+    for (const chunk of ["\x1b[6", "n\x1b[?6n\x1b[5n"]) {
+      await new Promise<void>((resolve) => terminal.write(queries.frame(chunk), resolve));
+    }
+    expect(host).toEqual([]);
+    queries.delivered();
+    expect(host).toEqual([6, "?6"]);
+    expect(replies).toEqual(["\x1b[0n"]);
+  } finally {
+    terminal.dispose();
+  }
+});
+
+test("keeps split cursor controls intact across repaints", () => {
+  const { proxy } = createRouter();
+  expect(proxy.handleOutput("before\x1b[?2")).toBe("before");
+  expect(proxy.handleOutput("5l\x1b[6")).toBe("\x1b[?25l");
+  expect(proxy.handleOutput("n")).toBe("\x1b[6n");
 });
 
 test("captures outbound Win32 input mode toggles", () => {

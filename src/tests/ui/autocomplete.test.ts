@@ -338,9 +338,11 @@ configs.map((config) => {
     });
 
     test("ui on bottom of the screen", async () => {
-      await terminal.resize(80, 10);
-      await terminal.write(rc.repeat(10));
-      await expectPrompt(terminal);
+      const rows = 10;
+      await terminal.resize(80, rows);
+      await terminal.write(rc.repeat(rows));
+      await terminal.expectCursor({ y: rows - 1 });
+      await terminal.waitIdle();
 
       await terminal.type("git  ");
       await expectText(terminal, "archive", { strict: false });
