@@ -6,7 +6,7 @@ import { inferShell } from "../utils/shell.js";
 import { loadConfig } from "../utils/config.js";
 import { Command } from "commander";
 import log from "../utils/log.js";
-import { checkUnpackedVersion } from "../utils/node.js";
+import { checkUnpackedVersion, refreshResources } from "../utils/node.js";
 import { endTiming, startTiming } from "../utils/performance.js";
 
 export const supportedShells = shells.join(", ");
@@ -29,12 +29,10 @@ export const action = (program: Command) => async (options: RootCommandOptions) 
     process.exit(0);
   }
 
-  const isVersionUpToDate = await checkUnpackedVersion();
-  if (!isVersionUpToDate) {
-    const { renderMissingResources } = await import("../ui/ui-status.js");
-    process.stdout.write(renderMissingResources());
-    endTiming("startup.missingResources", startupTiming);
-    process.exit(1);
+  if (!(await checkUnpackedVersion())) {
+    const refreshTiming = startTiming();
+    await refreshResources();
+    endTiming("startup.refreshResources", refreshTiming);
   }
 
   if (options.verbose) await log.enable();

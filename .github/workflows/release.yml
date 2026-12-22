@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      spec_packs: ${{ steps.packs.outputs.manifest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,6 +31,25 @@ jobs:
           fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.21.1
+          package-manager-cache: false
+
+      - run: npm ci
+      - name: Package optional specs
+        id: packs
+        env:
+          SPEC_PACK_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          npm run package:specs
+          echo "manifest=$(cat pkg/spec-packs/manifest.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spec-packs
+          path: pkg/spec-packs/*-spec.tgz
+          if-no-files-found: error
 
   build:
     needs: validate
@@ -57,7 +77,7 @@ jobs:
           ref: ${{ github.event.release.tag_name }}
 
       - name: Use Node.js 22.21.1
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.21.1
           package-manager-cache: false
@@ -67,6 +87,13 @@ jobs:
       - run: npm run build
 
       - run: npm run package
+        env:
+          SPEC_PACK_RELEASE: ${{ needs.validate.outputs.spec_packs }}
+
+      - name: Smoke test the packaged shell
+        run: npm run test:e2e -- --runTestsByPath src/tests/ui/release.test.ts
+        env:
+          IS_TEST_PACKAGED: "true"
 
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -87,7 +114,7 @@ jobs:
           ref: ${{ github.event.release.tag_name }}
 
       - name: Use Node.js 22.21.1
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.21.1
           package-manager-cache: false
@@ -111,7 +138,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" ./pkg/microsoft-inshellisense-*.tgz --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" ./pkg/microsoft-inshellisense-*.tgz ./pkg/*-spec.tgz --clobber
 
       - name: Publish packages
         shell: bash
@@ -140,3 +167,43 @@ jobs:
           done
 
           npm publish "${base_package[0]}" --access public --tag "$NPM_TAG"
+
+  update-homebrew:
+    name: Prepare Homebrew formula update
+    if: github.event_name == 'release'
+    needs: [validate, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Update Homebrew formula
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          gh release view "$RELEASE_TAG" --json assets |
+            node .github/scripts/release/update-homebrew-formula.mjs "$VERSION"
+
+      - name: Push Homebrew update branch
+        shell: bash
+        run: |
+          if git diff --quiet -- Formula/inshellisense.rb; then
+            echo "Homebrew formula is already up to date."
+            exit 0
+          fi
+
+          branch="homebrew-update/$RELEASE_TAG-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add Formula/inshellisense.rb
+          git commit -s -m "chore(homebrew): update formula to $RELEASE_TAG"
+          git push origin "$branch"
+          echo "[Create a Homebrew formula PR for $RELEASE_TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"

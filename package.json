@@ -1,6 +1,6 @@
 {
   "name": "@microsoft/inshellisense",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": "IDE style command line auto complete",
   "type": "module",
   "engines": {
@@ -20,6 +20,7 @@
   "scripts": {
     "build": "tsc",
     "package": "tsx ./scripts/pkg.ts",
+    "package:specs": "tsx ./scripts/pkg-specs.ts",
     "package:base": "tsx ./scripts/pkg-base.ts",
     "dev": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import=tsx src/index.ts -V",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
@@ -62,7 +63,7 @@
     "wrap-ansi": "^8.1.0"
   },
   "devDependencies": {
-    "@microsoft/tui-test": "^0.1.0",
+    "@microsoft/tui-test": "^0.1.2",
     "@tsconfig/node18": "^18.2.2",
     "@types/color-convert": "^2.0.3",
     "@types/jest": "^29.5.5",

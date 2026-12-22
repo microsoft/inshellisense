@@ -28,8 +28,9 @@ is init
 
 ```shell
 npm install -g @microsoft/inshellisense # OR brew upgrade inshellisense
-is reinit
 ```
+
+inshellisense refreshes its generated resources automatically the first time a new version starts. Run `is reinit` to fully regenerate the resources.
 
 ### Quickstart
 
@@ -61,6 +62,8 @@ is init xonsh >> ~/.xonshrc
 # nushell
 is init nu | save $nu.env-path --append
 ```
+
+If you set `ZDOTDIR` to another directory, an interactive zsh normally reads the `.zshrc` there at startup, so add the plugin to that file instead. For example, if `ZDOTDIR` is `~/.config/zsh`, run `is init zsh >> ~/.config/zsh/.zshrc` (the directory must already exist).
 
 > [!NOTE]  
 > When updating your shell configuration in the future, make sure the inshellisense plugin is the last command in the file. Including commands after it may break the configuration (ex. initializing your shell plugin manager after the inshellisense plugin)
@@ -197,9 +200,9 @@ boxBorderStyle = "rounded"
 
 Use the [spec authoring skill](.github/skills/create-inshellisense-spec/SKILL.md) to create a local Fig spec and register it in the existing `index.js`. Run `is specs validate <path>` to check a trusted spec, then `is complete "<input>"` to inspect its suggestions.
 
-## Unsupported Specs
+## Optional Specs
 
-Specs for the `az`, `gcloud`, & `aws` CLIs are not supported in inshellisense due to their large size.
+Run `is specs install <name>` to install an optional cloud infrastructure spec: `aws`, `az`, or `gcloud`.
 
 ## Contributing
 

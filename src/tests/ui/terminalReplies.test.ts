@@ -14,7 +14,7 @@ let home: string;
 
 beforeAll(async () => {
   home = await fs.mkdtemp(path.join(os.tmpdir(), "is-replies-"));
-  await unpackResources(path.join(home, ".inshellisense"));
+  await unpackResources(path.join(home, ".inshellisense"), process.cwd());
 });
 afterAll(async () => fs.rm(home, { recursive: true, force: true }));
 

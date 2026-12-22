@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import * as esbuild from "esbuild";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import crypto from "node:crypto";
 import { createWriteStream } from "node:fs";
 import fs from "node:fs";
@@ -12,6 +12,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
+import { isOptionalSpec } from "../src/utils/optionalSpecs.js";
 
 const require = createRequire(import.meta.url);
 
@@ -50,6 +51,7 @@ const writeBundle = (content: string): void => fs.writeFileSync(BUNDLE_PATH, con
 
 const patchBundle = (search: string, replacement: string, description: string): void => {
   const content = readBundle();
+  if (!content.includes(search)) throw new Error(`Bundle patch did not match: ${description}`);
   writeBundle(content.replace(search, replacement));
   console.log(`Patched: ${description}`);
 };
@@ -73,11 +75,10 @@ const verifySha256 = async (filePath: string): Promise<void> => {
 const downloadNodeBinary = async (): Promise<string> => {
   const isWindows = process.platform === "win32";
   const platform = isWindows ? "win" : process.platform;
-  const ext = isWindows ? ".zip" : ".tar.gz";
-  const archiveName = `node-v${NODE_VERSION}-${platform}-${process.arch}${ext}`;
+  const archiveRoot = `node-v${NODE_VERSION}-${platform}-${process.arch}`;
+  const archiveName = `${archiveRoot}${isWindows ? ".zip" : ".tar.gz"}`;
   const archivePath = path.join(PKG_DIR, archiveName);
-  const extractedDir = path.join(PKG_DIR, path.basename(archiveName, ext));
-  const nodeBinary = isWindows ? path.join(extractedDir, "node.exe") : path.join(extractedDir, "bin", "node");
+  const nodeEntry = isWindows ? `${archiveRoot}/node.exe` : `${archiveRoot}/bin/node`;
 
   const url = `https://nodejs.org/dist/v${NODE_VERSION}/${archiveName}`;
   const response = await fetch(url);
@@ -93,15 +94,17 @@ const downloadNodeBinary = async (): Promise<string> => {
 
   await verifySha256(archivePath);
 
-  if (process.platform === "win32") {
-    execSync(`unzip -o "${archivePath}" -d "${PKG_DIR}"`, { stdio: "inherit" });
+  if (isWindows) {
+    // Git for Windows can put GNU tar ahead of Windows' ZIP-capable bsdtar on PATH.
+    const tar = path.join(process.env.SystemRoot!, "System32", "tar.exe");
+    execFileSync(tar, ["-xf", archivePath, "-C", PKG_DIR, nodeEntry], { stdio: "inherit" });
   } else {
     execSync(`tar -xzf "${archivePath}" -C "${PKG_DIR}"`, { stdio: "inherit" });
   }
 
   // Clean up archive
   fs.unlinkSync(archivePath);
-  return nodeBinary;
+  return path.join(PKG_DIR, nodeEntry);
 };
 
 const unsignBinary = (): void => {
@@ -126,6 +129,7 @@ const buildBundle = async (): Promise<void> => {
     outfile: BUNDLE_PATH,
     platform: "node",
     format: "cjs",
+    define: { __SPEC_PACK_RELEASE__: process.env.SPEC_PACK_RELEASE ?? "undefined" },
     sourcemap: true,
   });
   console.log(`Built bundle: ${BUNDLE_PATH}`);
@@ -144,11 +148,10 @@ const bundleNodePtyWorker = async (): Promise<string> => {
 };
 
 const applyBundlePatches = async (): Promise<void> => {
-  // Patch native require
+  // esbuild can rename the module name parameter, so match only the start of the call.
   patchBundle(
-    'return { dir, module: require(dir + "/" + name + ".node") };',
-    `var req = require("module").createRequire(__filename);
-    return { dir, module: req(dir + "/" + name + ".node") };`,
+    'return { dir, module: require(dir + "/"',
+    'return { dir, module: require("module").createRequire(__filename)(dir + "/"',
     "native require",
   );
 
@@ -221,7 +224,7 @@ const generateSeaConfig = (): void => {
     .map(String)
     .filter((file) => file.endsWith(".js"))
     .filter((file) => fs.statSync(path.join(specsDir, file)).isFile())
-    .filter((file) => !["gcloud", "az", "aws"].some((name) => file.startsWith(name + path.sep)));
+    .filter((file) => !isOptionalSpec(file));
   
   const assets: Record<string, string> = {};
   shellAssets.forEach((file) => (assets[file] = `shell/${file}`));

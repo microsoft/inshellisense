@@ -80,7 +80,7 @@ const testData = [
   { name: "exactAliasMatchRanksFirst", command: "npm i", maxSuggestions: 1 },
 ];
 
-beforeAll(async () => await unpackResources());
+beforeAll(async () => await unpackResources(undefined, process.cwd()));
 
 describe(`parseCommand`, () => {
   testData.forEach(({ command, name, skip, maxSuggestions }) => {
