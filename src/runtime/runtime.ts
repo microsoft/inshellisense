@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import { parseCommand, CommandToken } from "./parser.js";
-import { getArgDrivenRecommendation, getSubcommandDrivenRecommendation, SuggestionIcons } from "./suggestion.js";
+import { getArgDrivenRecommendation, getNerdFontIcon, getSubcommandDrivenRecommendation, SuggestionIcons } from "./suggestion.js";
 import { Suggestion, SuggestionBlob } from "./model.js";
 import { resolveCwd } from "./utils.js";
 import { Shell } from "../utils/shell.js";
@@ -275,7 +275,7 @@ const runCommand = async (token: CommandToken): Promise<SuggestionBlob | undefin
             name: alias,
             type: "shortcut",
             allNames: [alias],
-            icon: SuggestionIcons.Shortcut,
+            icon: getNerdFontIcon(alias) ?? SuggestionIcons.Shortcut,
             priority: 100,
           }) as Suggestion,
       ),
@@ -285,7 +285,7 @@ const runCommand = async (token: CommandToken): Promise<SuggestionBlob | undefin
             name: spec,
             type: "subcommand",
             allNames: [spec],
-            icon: SuggestionIcons.Subcommand,
+            icon: getNerdFontIcon(spec) ?? SuggestionIcons.Subcommand,
             priority: 40,
           }) as Suggestion,
       ),

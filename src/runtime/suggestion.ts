@@ -60,17 +60,20 @@ export const NerdFontIcons = {
   yarn: "\ue8ec",
 };
 
+export const getNerdFontIcon = (name: string): string | undefined => {
+  const iconType = name.toLowerCase();
+  if (!getConfig().useNerdFont || !Object.hasOwn(NerdFontIcons, iconType)) return;
+  return NerdFontIcons[iconType as keyof typeof NerdFontIcons];
+};
+
 const getIcon = (icon: string | undefined, suggestionType: Fig.SuggestionType | undefined): string => {
   // eslint-disable-next-line no-control-regex
   if (icon && /[^\u0000-\u00ff]/.test(icon)) {
     return icon;
   }
-  if (icon && icon.startsWith("fig://icon?type=") && getConfig().useNerdFont) {
-    const iconType = icon.split("fig://icon?type=")[1].toLowerCase();
-    const iconUtf = NerdFontIcons[iconType as keyof typeof NerdFontIcons];
-    if (iconUtf != null && iconUtf !== "") {
-      return iconUtf;
-    }
+  if (icon && icon.startsWith("fig://icon?type=")) {
+    const nerdFontIcon = getNerdFontIcon(icon.split("fig://icon?type=")[1]);
+    if (nerdFontIcon != null) return nerdFontIcon;
   }
 
   switch (suggestionType) {
