@@ -78,6 +78,12 @@ const testData = [
   { name: "exactBranchRanksAboveCurrentBranch", command: "git checkout feat/search-" },
   { name: "exactOptionMatchIsCaseSensitive", command: "ls -L", maxSuggestions: 3 },
   { name: "exactAliasMatchRanksFirst", command: "npm i", maxSuggestions: 1 },
+  { name: "optionsSuggestedAfterOptionArgWithEquals", command: "docker run -e FOO=bar --", maxSuggestions: 3 },
+  { name: "optionsSuggestedAfterQuotedOptionArgWithEquals", command: 'git commit -m "a=b" --', maxSuggestions: 3 },
+  { name: "subcommandOptionsSuggestedAfterOptionArgWithEquals", command: "git -c a=b commit --m", maxSuggestions: 1 },
+  { name: "dashlessOptionArg", command: "dd if=./READ" },
+  { name: "dashlessOptionAlreadyUsed", command: "dd if=README.md i" },
+  { name: "dashlessOptionWithoutArgGivenValue", command: "arduino-cli core list all=true --", maxSuggestions: 1 },
 ];
 
 beforeAll(async () => await unpackResources(undefined, process.cwd()));

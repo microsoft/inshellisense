@@ -331,6 +331,96 @@ exports[`parseCommand completedOptionWithArg 1`] = `
 }
 `;
 
+exports[`parseCommand dashlessOptionAlreadyUsed 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": false,
+    "token": "i",
+    "tokenLength": 1,
+  },
+  "suggestions": [
+    {
+      "allNames": [
+        "ibs",
+      ],
+      "description": "Set the input block size",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "ibs",
+      "priority": 50,
+      "type": undefined,
+    },
+    {
+      "allNames": [
+        "iseek",
+      ],
+      "description": "Seek this many blocks on the input file",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "iseek",
+      "priority": 50,
+      "type": undefined,
+    },
+  ],
+}
+`;
+
+exports[`parseCommand dashlessOptionArg 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": false,
+    "isPath": true,
+    "isPathComplete": false,
+    "token": "if=./READ",
+    "tokenLength": 9,
+  },
+  "argumentDescription": "file",
+  "suggestions": [
+    {
+      "allNames": [
+        "README.md",
+      ],
+      "description": undefined,
+      "hidden": undefined,
+      "icon": "📄",
+      "insertValue": "if=./README.md",
+      "name": "README.md",
+      "priority": 55,
+      "type": "file",
+    },
+  ],
+}
+`;
+
+exports[`parseCommand dashlessOptionWithoutArgGivenValue 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": true,
+    "token": "--",
+    "tokenLength": 2,
+  },
+  "suggestions": [
+    {
+      "allNames": [
+        "--additional-urls",
+      ],
+      "description": "Comma-separated list of additional URLs for the Boards Manager",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "--additional-urls",
+      "priority": 50,
+      "type": undefined,
+    },
+  ],
+}
+`;
+
 exports[`parseCommand emptySuggestions 1`] = `undefined`;
 
 exports[`parseCommand exactAliasMatchRanksFirst 1`] = `
@@ -702,6 +792,107 @@ exports[`parseCommand noArgsArgumentGiven 1`] = `
 
 exports[`parseCommand noOptionsSuggestedDuringVariadicArg 1`] = `undefined`;
 
+exports[`parseCommand optionsSuggestedAfterOptionArgWithEquals 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": true,
+    "token": "--",
+    "tokenLength": 2,
+  },
+  "suggestions": [
+    {
+      "allNames": [
+        "--add-host",
+      ],
+      "description": "Add a custom host-to-IP mapping (host:ip)",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "--add-host",
+      "priority": 50,
+      "type": undefined,
+    },
+    {
+      "allNames": [
+        "-a",
+        "--attach",
+      ],
+      "description": "Attach to STDIN, STDOUT or STDERR",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "--attach",
+      "priority": 50,
+      "type": undefined,
+    },
+    {
+      "allNames": [
+        "--blkio-weight",
+      ],
+      "description": "Block IO (relative weight), between 10 and 1000, or 0 to disable (default 0)",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "--blkio-weight",
+      "priority": 50,
+      "type": undefined,
+    },
+  ],
+}
+`;
+
+exports[`parseCommand optionsSuggestedAfterQuotedOptionArgWithEquals 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": true,
+    "token": "--",
+    "tokenLength": 2,
+  },
+  "suggestions": [
+    {
+      "allNames": [
+        "--",
+      ],
+      "description": "Do not interpret any more arguments as options",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "--",
+      "priority": 50,
+      "type": undefined,
+    },
+    {
+      "allNames": [
+        "-a",
+        "--all",
+      ],
+      "description": "Stage all modified and deleted paths",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "--all",
+      "priority": 50,
+      "type": undefined,
+    },
+    {
+      "allNames": [
+        "-v",
+        "--verbose",
+      ],
+      "description": "Show unified diff of all file changes",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "--verbose",
+      "priority": 50,
+      "type": undefined,
+    },
+  ],
+}
+`;
+
 exports[`parseCommand optionsSuggestedAfterVariadicArg 1`] = `
 {
   "activeToken": {
@@ -1064,6 +1255,32 @@ exports[`parseCommand providedSuggestion 1`] = `
       "icon": "📀",
       "insertValue": undefined,
       "name": "zsh",
+      "priority": 50,
+      "type": undefined,
+    },
+  ],
+}
+`;
+
+exports[`parseCommand subcommandOptionsSuggestedAfterOptionArgWithEquals 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": true,
+    "token": "--m",
+    "tokenLength": 3,
+  },
+  "suggestions": [
+    {
+      "allNames": [
+        "-m",
+        "--message",
+      ],
+      "description": "Use the given message as the commit message",
+      "hidden": undefined,
+      "icon": "🔗",
+      "insertValue": undefined,
+      "name": "--message",
       "priority": 50,
       "type": undefined,
     },

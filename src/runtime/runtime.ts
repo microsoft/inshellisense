@@ -6,6 +6,7 @@ import { getArgDrivenRecommendation, getSubcommandDrivenRecommendation, Suggesti
 import { Suggestion, SuggestionBlob } from "./model.js";
 import { resolveCwd } from "./utils.js";
 import { Shell } from "../utils/shell.js";
+import { wcswidth } from "../utils/unicode.js";
 import { aliasExpand, getAliasNames } from "./alias.js";
 import { endTiming, startTiming } from "../utils/performance.js";
 import { clearImplicitGeneratorState } from "./generatorCache.js";
@@ -89,6 +90,16 @@ const getPersistentTokens = (tokens: CommandToken[]): CommandToken[] => {
 
 const getArgs = (args: Fig.SingleOrArray<Fig.Arg> | undefined): Fig.Arg[] => {
   return args instanceof Array ? args : args != null ? [args] : [];
+};
+
+// options without a leading dash, like `if` in `dd if=file`, are only known from the spec, so the parser leaves them as one token
+const splitDashlessOption = (tokens: CommandToken[], options: Fig.Option[]): CommandToken[] => {
+  const activeToken = tokens.at(0);
+  if (activeToken == null || activeToken.isOption || !activeToken.token.includes("=")) return tokens;
+  const name = activeToken.token.slice(0, activeToken.token.indexOf("="));
+  const optionToken: CommandToken = { token: name, tokenLength: wcswidth(name), complete: true, isOption: true };
+  const takesValue = getArgs(getOption(optionToken, options)?.args).length > 0;
+  return takesValue ? [optionToken, ...tokens] : tokens;
 };
 
 const runOption = async (
@@ -218,6 +229,8 @@ const runSubcommand = async (
   signal?: AbortSignal,
 ): Promise<SuggestionBlob | undefined> => {
   signal?.throwIfAborted();
+  const allOptions = [...persistentOptions, ...(subcommand.options ?? [])];
+  tokens = splitDashlessOption(tokens, allOptions);
   if (tokens.length === 0) {
     return getSubcommandDrivenRecommendation(subcommand, persistentOptions, undefined, argsDepleted, argsUsed, acceptedTokens, allTokens, cwd, shell, signal);
   } else if (!tokens.at(0)?.complete) {
@@ -226,7 +239,6 @@ const runSubcommand = async (
 
   const activeToken = tokens[0];
   const activeArgsLength = subcommand.args instanceof Array ? subcommand.args.length : 1;
-  const allOptions = [...persistentOptions, ...(subcommand.options ?? [])];
 
   if (activeToken.isOption) {
     const option = getOption(activeToken, allOptions);
