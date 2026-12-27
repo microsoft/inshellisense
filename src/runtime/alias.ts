@@ -46,8 +46,10 @@ const loadZshAliases = async () => {
     .trim()
     .split("\n")
     .forEach((line) => {
-      const [alias, ...commandSegments] = line.replaceAll("'\\''", "'").split("=");
-      loadedAliases[alias] = parseCommand(commandSegments.join("=").slice(1, -1) + " ", Shell.Zsh);
+      const [alias, ...commandSegments] = line.split("=");
+      // zsh only quotes values that need it, and writes a trailing quote as `'\'`
+      const command = commandSegments.join("=").replace(/'([^']*)'|\\(.)/g, "$1$2");
+      loadedAliases[alias] = parseCommand(command + " ", Shell.Zsh);
     });
 };
 
