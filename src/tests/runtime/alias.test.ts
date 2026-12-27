@@ -68,4 +68,17 @@ ls='ls --color=auto'`,
     expect(aliasExpand([{ token: "git", complete: true, isOption: false, tokenLength: 3 }])).toMatchSnapshot();
     expect(aliasExpand([{ token: "ls", complete: true, isOption: false, tokenLength: 2 }])).toMatchSnapshot();
   });
+
+  test("expand on zsh aliases without quotes or ending with a quote", async () => {
+    mockGetConfig.mockReturnValue({ useAliases: true });
+    mockExecuteShellCommand.mockReturnValue({
+      stdout: `g=git
+x='echo '\\''a b'\\'`,
+      status: 0,
+    });
+
+    await loadAliases(Shell.Zsh);
+    expect(aliasExpand([{ token: "g", complete: true, isOption: false, tokenLength: 1 }]).map((t) => t.token)).toEqual(["git"]);
+    expect(aliasExpand([{ token: "x", complete: true, isOption: false, tokenLength: 1 }]).map((t) => t.token)).toEqual(["echo", "a b"]);
+  });
 });
