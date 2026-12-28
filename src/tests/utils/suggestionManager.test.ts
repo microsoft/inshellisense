@@ -21,12 +21,13 @@ const blob = (name: string): SuggestionBlob => ({
   suggestions: [{ name, allNames: [name], icon: "*", priority: 50 }],
 });
 
-describe("suggestion boundary actions", () => {
+describe("suggestion key handling", () => {
   const config = getConfig();
   const originalAction = config.suggestionBoundaryAction;
   const originalBindings = { ...config.bindings };
   const arrow = (name: "up" | "down") => ({ name, sequence: name === "up" ? "\x1b[A" : "\x1b[B", shift: false, ctrl: false });
   const tab = { name: "tab", sequence: "\t", shift: false, ctrl: false };
+  const enter = { name: "return", sequence: "\r", shift: false, ctrl: false };
   const suggestions = { suggestions: [...blob("checkout").suggestions, ...blob("cherry-pick").suggestions] };
 
   afterEach(() => {
@@ -42,6 +43,9 @@ describe("suggestion boundary actions", () => {
       cwd: process.cwd(),
       cols: 80,
       getCommandState: () => command,
+      clearCommand: () => {
+        command.commandText = "";
+      },
       write: (data: string) => writes.push(data),
     } as unknown as ISTerm;
     let cleared = 0;
@@ -57,6 +61,40 @@ describe("suggestion boundary actions", () => {
     const manager = new SuggestionManager(terminal, Shell.Zsh, runtime);
     return { command, writes, requests, manager, clearCalls: () => cleared };
   };
+
+  test("return accepts a directory without losing the command for nested suggestions", async () => {
+    config.bindings.acceptSuggestion = { key: "return" };
+    const folder = { ...blob("Developer").suggestions[0], insertValue: "Developer/" };
+    const { manager, command, writes, requests } = createManager({ suggestions: [folder] });
+    command.commandText = "cd ";
+
+    await manager.exec();
+    expect(manager.update(enter)).toBe("redraw");
+    expect(writes).toEqual(["Developer/"]);
+
+    command.commandText += writes[0];
+    await manager.exec();
+    expect(requests).toEqual(["cd ", "cd Developer/"]);
+  });
+
+  test.each([
+    { scenario: "accept is bound to tab", key: "tab", result: suggestions },
+    { scenario: "the menu is hidden", key: "return", result: suggestions, visible: false },
+    { scenario: "only a description is visible", key: "return", result: { suggestions: [], argumentDescription: "branch" } },
+    {
+      scenario: "the token already matches",
+      key: "return",
+      result: { ...blob("ch"), activeToken: { token: "ch", tokenLength: 2, complete: false, isOption: false } },
+    },
+  ])("return clears the command and reaches the shell when $scenario", async ({ key, result, visible }) => {
+    config.bindings.acceptSuggestion = { key };
+    const { manager, command, writes } = createManager(result);
+
+    await manager.exec();
+    expect(manager.update(enter, visible)).toBe("forward");
+    expect(command.commandText).toBe("");
+    expect(writes).toEqual([]);
+  });
 
   test.each([
     ["up", "wait", "checkout"],
