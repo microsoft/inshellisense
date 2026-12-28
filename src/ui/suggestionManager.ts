@@ -256,15 +256,19 @@ export class SuggestionManager {
   }
 
   update(keyPress: KeyPress, allowBindings = true): KeyPressAction {
+    const action = this._handleKeyPress(keyPress, allowBindings);
+    if (keyPress.name === "return" && (action === "forward" || action === "dismissAndForward")) {
+      this.#term.clearCommand();
+    }
+    return action;
+  }
+
+  private _handleKeyPress(keyPress: KeyPress, allowBindings: boolean): KeyPressAction {
     const { name, shift, ctrl, meta } = keyPress;
     const arrow = name === "up" || name === "down";
     const { bindings, suggestionBoundaryAction } = getConfig();
     const previous = matchesBinding(keyPress, bindings.previousSuggestion);
     const next = matchesBinding(keyPress, bindings.nextSuggestion);
-    if (name == "return") {
-      this.#term.clearCommand(); // clear the current command on enter
-    }
-
     const continuingHistory = this.#hiddenBy === "history" && (previous || next);
     if (!arrow && !continuingHistory) this.#hiddenBy = undefined;
 
