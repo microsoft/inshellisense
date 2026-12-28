@@ -99,6 +99,16 @@ test("settles a timeout with a failure status even when killing the shell does n
   await request;
 });
 
+(process.platform === "win32" ? test : test.skip)("quotes every argument that Git Bash would split", async () => {
+  const child = createChild();
+  const request = buildExecuteShellCommand(100)({ command: "git", args: ["log", "--format=%h %s", "a|b", "my file"] });
+  await jest.advanceTimersByTimeAsync(0);
+  child.emit("close", 0);
+  await request;
+
+  expect(spawn.mock.calls[0][1]).toEqual(["log", '"--format=%h %s"', '"a|b"', '"my file"']);
+});
+
 (process.platform === "win32" ? test : test.skip)("does not spawn a command aborted while resolving Git Bash", async () => {
   let resolve!: (path: string) => void;
   gitBashPath.mockImplementation(
