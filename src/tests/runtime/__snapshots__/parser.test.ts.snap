@@ -152,6 +152,23 @@ exports[`parseCommand [bash] \`cmd1\` 1`] = `
 ]
 `;
 
+exports[`parseCommand [bash] FOO=bar cmd  1`] = `
+[
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "FOO=bar",
+    "tokenLength": 7,
+  },
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "cmd",
+    "tokenLength": 3,
+  },
+]
+`;
+
 exports[`parseCommand [bash] cmd	arg 1`] = `
 [
   {
@@ -205,6 +222,25 @@ exports[`parseCommand [bash] cmd ""  1`] = `
     "isQuoted": true,
     "token": "",
     "tokenLength": 2,
+  },
+]
+`;
+
+exports[`parseCommand [bash] cmd "a"=b  1`] = `
+[
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "cmd",
+    "tokenLength": 3,
+  },
+  {
+    "complete": true,
+    "isOption": false,
+    "isQuoteContinued": true,
+    "isQuoted": true,
+    "token": "a=b",
+    "tokenLength": 5,
   },
 ]
 `;
@@ -405,6 +441,29 @@ exports[`parseCommand [bash] cmd 'value'  1`] = `
 ]
 `;
 
+exports[`parseCommand [bash] cmd --env=FOO=bar  1`] = `
+[
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "cmd",
+    "tokenLength": 3,
+  },
+  {
+    "complete": true,
+    "isOption": true,
+    "token": "--env",
+    "tokenLength": 5,
+  },
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "FOO=bar",
+    "tokenLength": 7,
+  },
+]
+`;
+
 exports[`parseCommand [bash] cmd --flag value 1`] = `
 [
   {
@@ -469,6 +528,30 @@ exports[`parseCommand [bash] cmd --flag="" 1`] = `
 ]
 `;
 
+exports[`parseCommand [bash] cmd --flag="a=b"  1`] = `
+[
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "cmd",
+    "tokenLength": 3,
+  },
+  {
+    "complete": true,
+    "isOption": true,
+    "token": "--flag",
+    "tokenLength": 6,
+  },
+  {
+    "complete": true,
+    "isOption": false,
+    "isQuoted": true,
+    "token": "a=b",
+    "tokenLength": 5,
+  },
+]
+`;
+
 exports[`parseCommand [bash] cmd --flag="value"  1`] = `
 [
   {
@@ -517,6 +600,30 @@ exports[`parseCommand [bash] cmd --flag='' 1`] = `
 ]
 `;
 
+exports[`parseCommand [bash] cmd --flag='a=b 1`] = `
+[
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "cmd",
+    "tokenLength": 3,
+  },
+  {
+    "complete": true,
+    "isOption": true,
+    "token": "--flag",
+    "tokenLength": 6,
+  },
+  {
+    "complete": false,
+    "isOption": false,
+    "isQuoted": true,
+    "token": "a=b",
+    "tokenLength": 4,
+  },
+]
+`;
+
 exports[`parseCommand [bash] cmd --flag='value'  1`] = `
 [
   {
@@ -560,6 +667,52 @@ exports[`parseCommand [bash] cmd --flag=value 1`] = `
     "isOption": false,
     "token": "value",
     "tokenLength": 5,
+  },
+]
+`;
+
+exports[`parseCommand [bash] cmd -e FOO= 1`] = `
+[
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "cmd",
+    "tokenLength": 3,
+  },
+  {
+    "complete": true,
+    "isOption": true,
+    "token": "-e",
+    "tokenLength": 2,
+  },
+  {
+    "complete": false,
+    "isOption": false,
+    "token": "FOO=",
+    "tokenLength": 4,
+  },
+]
+`;
+
+exports[`parseCommand [bash] cmd -e FOO=bar  1`] = `
+[
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "cmd",
+    "tokenLength": 3,
+  },
+  {
+    "complete": true,
+    "isOption": true,
+    "token": "-e",
+    "tokenLength": 2,
+  },
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "FOO=bar",
+    "tokenLength": 7,
   },
 ]
 `;
@@ -770,6 +923,66 @@ exports[`parseCommand [bash] cmd -f=value  1`] = `
     "isOption": false,
     "token": "value",
     "tokenLength": 5,
+  },
+]
+`;
+
+exports[`parseCommand [bash] cmd -m "a=b" -- 1`] = `
+[
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "cmd",
+    "tokenLength": 3,
+  },
+  {
+    "complete": true,
+    "isOption": true,
+    "token": "-m",
+    "tokenLength": 2,
+  },
+  {
+    "complete": true,
+    "isOption": false,
+    "isQuoted": true,
+    "token": "a=b",
+    "tokenLength": 5,
+  },
+  {
+    "complete": false,
+    "isOption": true,
+    "token": "--",
+    "tokenLength": 2,
+  },
+]
+`;
+
+exports[`parseCommand [bash] cmd -m "a\\"=b" -- 1`] = `
+[
+  {
+    "complete": true,
+    "isOption": false,
+    "token": "cmd",
+    "tokenLength": 3,
+  },
+  {
+    "complete": true,
+    "isOption": true,
+    "token": "-m",
+    "tokenLength": 2,
+  },
+  {
+    "complete": true,
+    "isOption": false,
+    "isQuoted": true,
+    "token": "a\\"=b",
+    "tokenLength": 7,
+  },
+  {
+    "complete": false,
+    "isOption": true,
+    "token": "--",
+    "tokenLength": 2,
   },
 ]
 `;
