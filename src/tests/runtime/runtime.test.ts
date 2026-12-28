@@ -83,6 +83,9 @@ const testData = [
   { name: "subcommandOptionsSuggestedAfterOptionArgWithEquals", command: "git -c a=b commit --m", maxSuggestions: 1 },
   { name: "dashlessOptionArg", command: "dd if=./READ" },
   { name: "dashlessOptionAlreadyUsed", command: "dd if=README.md i" },
+  { name: "dashlessOptionArgAfterOptionalArg", command: "tar t file T=./READ" },
+  { name: "dashlessOptionArgAfterOptionWithOptionalArg", command: "tar t --totals T=./READ" },
+  { name: "dashlessOptionWithOptionalArg", command: "taplo format file f=./READ" },
   { name: "dashlessOptionWithoutArgGivenValue", command: "arduino-cli core list all=true --", maxSuggestions: 1 },
 ];
 

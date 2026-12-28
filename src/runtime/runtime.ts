@@ -93,10 +93,12 @@ const getArgs = (args: Fig.SingleOrArray<Fig.Arg> | undefined): Fig.Arg[] => {
 };
 
 // options without a leading dash, like `if` in `dd if=file`, are only known from the spec, so the parser leaves them as one token
-const splitDashlessOption = (tokens: CommandToken[], options: Fig.Option[]): CommandToken[] => {
+const splitDashlessOption = (tokens: CommandToken[], options: Fig.Option[], acceptedTokens: CommandToken[]): CommandToken[] => {
   const activeToken = tokens.at(0);
   if (activeToken == null || activeToken.isOption || !activeToken.token.includes("=")) return tokens;
   const name = activeToken.token.slice(0, activeToken.token.indexOf("="));
+  const lastToken = acceptedTokens.at(-1);
+  if (lastToken?.isOption && lastToken.token === name) return tokens; // already split, this token is the value
   const optionToken: CommandToken = { token: name, tokenLength: wcswidth(name), complete: true, isOption: true };
   const takesValue = getArgs(getOption(optionToken, options)?.args).length > 0;
   return takesValue ? [optionToken, ...tokens] : tokens;
@@ -153,6 +155,11 @@ const runArg = async (
   signal?: AbortSignal,
 ): Promise<SuggestionBlob | undefined> => {
   signal?.throwIfAborted();
+  const allOptions = [...persistentOptions, ...(subcommand.options ?? [])];
+  const argsOptional = args.every((a) => a.isOptional);
+  if (argsOptional) {
+    tokens = splitDashlessOption(tokens, allOptions, acceptedTokens);
+  }
   if (args.length === 0) {
     return runSubcommand(tokens, allTokens, subcommand, cwd, shell, persistentOptions, acceptedTokens, true, !fromOption, signal);
   } else if (tokens.length === 0) {
@@ -162,9 +169,9 @@ const runArg = async (
   }
 
   const activeToken = tokens[0];
-  if (args.every((a) => a.isOptional)) {
+  if (argsOptional) {
     if (activeToken.isOption) {
-      const option = getOption(activeToken, persistentOptions.concat(subcommand.options ?? []));
+      const option = getOption(activeToken, allOptions);
       if (option != null) {
         return runOption(tokens, allTokens, option, subcommand, cwd, shell, persistentOptions, acceptedTokens, signal);
       }
@@ -230,7 +237,7 @@ const runSubcommand = async (
 ): Promise<SuggestionBlob | undefined> => {
   signal?.throwIfAborted();
   const allOptions = [...persistentOptions, ...(subcommand.options ?? [])];
-  tokens = splitDashlessOption(tokens, allOptions);
+  tokens = splitDashlessOption(tokens, allOptions, acceptedTokens);
   if (tokens.length === 0) {
     return getSubcommandDrivenRecommendation(subcommand, persistentOptions, undefined, argsDepleted, argsUsed, acceptedTokens, allTokens, cwd, shell, signal);
   } else if (!tokens.at(0)?.complete) {

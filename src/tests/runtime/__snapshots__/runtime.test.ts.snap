@@ -396,6 +396,90 @@ exports[`parseCommand dashlessOptionArg 1`] = `
 }
 `;
 
+exports[`parseCommand dashlessOptionArgAfterOptionWithOptionalArg 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": false,
+    "isPath": true,
+    "isPathComplete": false,
+    "token": "T=./READ",
+    "tokenLength": 8,
+  },
+  "argumentDescription": "FILE",
+  "suggestions": [
+    {
+      "allNames": [
+        "README.md",
+      ],
+      "description": undefined,
+      "hidden": undefined,
+      "icon": "📄",
+      "insertValue": "T=./README.md",
+      "name": "README.md",
+      "priority": 55,
+      "type": "file",
+    },
+  ],
+}
+`;
+
+exports[`parseCommand dashlessOptionArgAfterOptionalArg 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": false,
+    "isPath": true,
+    "isPathComplete": false,
+    "token": "T=./READ",
+    "tokenLength": 8,
+  },
+  "argumentDescription": "FILE",
+  "suggestions": [
+    {
+      "allNames": [
+        "README.md",
+      ],
+      "description": undefined,
+      "hidden": undefined,
+      "icon": "📄",
+      "insertValue": "T=./README.md",
+      "name": "README.md",
+      "priority": 55,
+      "type": "file",
+    },
+  ],
+}
+`;
+
+exports[`parseCommand dashlessOptionWithOptionalArg 1`] = `
+{
+  "activeToken": {
+    "complete": false,
+    "isOption": false,
+    "isPath": true,
+    "isPathComplete": false,
+    "token": "f=./READ",
+    "tokenLength": 8,
+  },
+  "argumentDescription": "FILES ...",
+  "suggestions": [
+    {
+      "allNames": [
+        "README.md",
+      ],
+      "description": undefined,
+      "hidden": undefined,
+      "icon": "📄",
+      "insertValue": "f=./README.md",
+      "name": "README.md",
+      "priority": 55,
+      "type": "file",
+    },
+  ],
+}
+`;
+
 exports[`parseCommand dashlessOptionWithoutArgGivenValue 1`] = `
 {
   "activeToken": {
