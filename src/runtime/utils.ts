@@ -23,7 +23,7 @@ const getExecutionShell = async (): Promise<undefined | string> => {
   }
 };
 
-const bashSpecialCharacters = /[&|<>\s]/g;
+const bashSpecialCharacters = /[&|<>\s]/;
 // escape whitespace & special characters in an argument when not quoted
 const shouldEscapeArg = (arg: string) => {
   const hasSpecialCharacter = bashSpecialCharacters.test(arg);
