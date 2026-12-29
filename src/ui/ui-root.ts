@@ -5,7 +5,7 @@ import ansi from "ansi-escapes";
 import { Command } from "commander";
 
 import log from "../utils/log.js";
-import { getBackspaceSequence, Shell } from "../utils/shell.js";
+import { normalizeBackspace, Shell } from "../utils/shell.js";
 import { resetToInitialState } from "../utils/ansi.js";
 import { endTiming, incrementMetric, startTiming } from "../utils/performance.js";
 import type { KeyPressEvent } from "./suggestionManager.js";
@@ -42,7 +42,8 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
       }
     },
   });
-  const handleInput = (data: Buffer | string) => stdio.handleInput(data);
+  const forwardInput = (data: string) => term.write(normalizeBackspace(data, shell));
+  const handleInput = (data: Buffer | string) => stdio.handleInput(data, term.isAlternateBuffer() ? forwardInput : undefined);
   process.stdin.on("data", handleInput);
   writeOutput(ansi.clearTerminal);
 
@@ -86,20 +87,25 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
   stdio.onKeypress((...keyPress: KeyPressEvent) => {
     const press = keyPress[1];
     if (term.isAlternateBuffer()) {
-      term.write(press.name === "backspace" ? getBackspaceSequence(keyPress, shell) : press.sequence);
+      forwardInput(press.sequence);
       return;
     }
 
-    const inputHandled = suggestions.update(press, renderer.hasVisibleSuggestions);
-    if (renderer.hasVisibleSuggestions && inputHandled) {
-      term.noop();
-    } else if (!inputHandled) {
-      if (press.name === "backspace") {
-        backspaceEchoPending = true;
-        term.write(getBackspaceSequence(keyPress, shell));
-      } else {
-        term.write(press.sequence);
-      }
+    switch (suggestions.update(press, renderer.hasVisibleSuggestions)) {
+      case "consume":
+        return;
+      case "redraw":
+        term.noop();
+        return;
+      case "dismissAndForward":
+        renderer.renderSuggestionUpdate(backspaceEchoPending);
+        break;
+    }
+    if (press.name === "backspace") {
+      backspaceEchoPending = true;
+      forwardInput(press.sequence);
+    } else {
+      term.write(press.sequence);
     }
   });
 

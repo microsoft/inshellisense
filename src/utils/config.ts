@@ -13,13 +13,14 @@ import { allResourcesPath, xdgConfigPath } from "./constants.js";
 const Ajv = _Ajv as unknown as typeof _Ajv.default;
 const ajv = new Ajv();
 
-type Binding = {
+export type Binding = {
   shift?: boolean;
   control?: boolean;
   key: string;
 };
 
 type BoxBorderStyle = "square" | "rounded";
+type SuggestionBoundaryAction = "wait" | "wrap" | "exit";
 
 type Config = {
   bindings: {
@@ -32,8 +33,13 @@ type Config = {
     path: string[];
   };
   useAliases: boolean;
+  cacheGeneratedSpecs: boolean;
   useNerdFont: boolean;
+  suggestionBoundaryAction: SuggestionBoundaryAction;
   maxSuggestions?: number;
+  descriptionWidth: number;
+  descriptionHeight: number;
+  truncateDescriptions: boolean;
   activeSuggestionBackgroundColor: string;
   boxBorderStyle: BoxBorderStyle;
 };
@@ -81,15 +87,44 @@ const configSchema = {
       nullable: true,
       default: false,
     },
+    cacheGeneratedSpecs: {
+      type: "boolean",
+      nullable: true,
+      default: true,
+    },
     useNerdFont: {
       type: "boolean",
       nullable: true,
       default: false,
     },
+    suggestionBoundaryAction: {
+      type: "string",
+      nullable: true,
+      enum: ["wait", "wrap", "exit"],
+      default: "wait",
+    },
     maxSuggestions: {
-      type: "number",
+      type: "integer",
+      minimum: 1,
       nullable: true,
       default: 5,
+    },
+    descriptionWidth: {
+      type: "integer",
+      minimum: 3,
+      nullable: true,
+      default: 30,
+    },
+    descriptionHeight: {
+      type: "integer",
+      minimum: 1,
+      nullable: true,
+      default: 5,
+    },
+    truncateDescriptions: {
+      type: "boolean",
+      nullable: true,
+      default: true,
     },
     activeSuggestionBackgroundColor: {
       type: "string",
@@ -123,7 +158,12 @@ let globalConfig: Config = {
     path: [],
   },
   useAliases: false,
+  cacheGeneratedSpecs: true,
   useNerdFont: false,
+  suggestionBoundaryAction: "wait",
+  descriptionWidth: 30,
+  descriptionHeight: 5,
+  truncateDescriptions: true,
   activeSuggestionBackgroundColor: "#7D56F4",
   boxBorderStyle: "square",
 };
@@ -154,8 +194,13 @@ export const loadConfig = async (program: Command) => {
           path: [...(config?.specs?.path ?? [])],
         },
         useAliases: config.useAliases ?? false,
+        cacheGeneratedSpecs: config?.cacheGeneratedSpecs ?? true,
         useNerdFont: config?.useNerdFont ?? false,
+        suggestionBoundaryAction: config?.suggestionBoundaryAction ?? "wait",
         maxSuggestions: config?.maxSuggestions ?? 5,
+        descriptionWidth: config?.descriptionWidth ?? 30,
+        descriptionHeight: config?.descriptionHeight ?? 5,
+        truncateDescriptions: config?.truncateDescriptions ?? true,
         activeSuggestionBackgroundColor: config?.activeSuggestionBackgroundColor ?? "#7D56F4",
         boxBorderStyle: config?.boxBorderStyle ?? "square",
       };

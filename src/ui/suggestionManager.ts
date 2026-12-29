@@ -3,11 +3,11 @@
 
 import { Suggestion, SuggestionBlob } from "../runtime/model.js";
 import type { ISTerm, ISTermPatch } from "../isterm/pty.js";
-import { renderBox, truncateText, truncateMultilineText } from "./utils.js";
+import { getExpandedBoxSize, renderBox, truncateText, truncateMultilineText } from "./utils.js";
 import chalk from "chalk";
 import { Shell } from "../utils/shell.js";
 import log from "../utils/log.js";
-import { getConfig } from "../utils/config.js";
+import { type Binding, getConfig } from "../utils/config.js";
 import { calculateReplacement, applyReplacement } from "../runtime/replacement.js";
 import { getCommandCacheKey } from "../runtime/parser.js";
 import { initializeRuntime } from "../runtime/initialize.js";
@@ -17,11 +17,16 @@ type SuggestionRuntime = Pick<Awaited<ReturnType<typeof initializeRuntime>>, "ge
 
 const getMaxSuggestions = () => getConfig().maxSuggestions ?? 5;
 const suggestionWidth = 40;
-const descriptionWidth = 30;
-const descriptionHeight = 5;
 const borderWidth = 2;
-export const getMaxLines = () => borderWidth + Math.max(getMaxSuggestions(), descriptionHeight) + 1; // accounts when there is a unhandled newline at the end of the command
-export const MIN_WIDTH = borderWidth + descriptionWidth;
+const minBoxSize = borderWidth + 1;
+// The description is stacked below the suggestions when they don't fit side by side.
+const isStacked = (columns: number) => columns < suggestionWidth + getConfig().descriptionWidth;
+export const getMaxLines = (columns = Infinity) => {
+  const { descriptionHeight, truncateDescriptions } = getConfig();
+  if (!truncateDescriptions) return Infinity;
+  // Reserve an extra line for an unhandled newline at the end of the command.
+  return (isStacked(columns) ? borderWidth * 2 + getMaxSuggestions() + descriptionHeight : borderWidth + Math.max(getMaxSuggestions(), descriptionHeight)) + 1;
+};
 
 export type KeyPressEvent = [string | null | undefined, KeyPress];
 
@@ -30,15 +35,23 @@ type KeyPress = {
   name: string;
   ctrl: boolean;
   shift: boolean;
+  meta?: boolean;
 };
+
+type KeyPressAction = "forward" | "consume" | "redraw" | "dismissAndForward";
+
+const matchesBinding = ({ name, shift, ctrl }: KeyPress, binding: Binding): boolean =>
+  name === binding.key && shift === !!binding.shift && ctrl === !!binding.control;
 
 export class SuggestionManager {
   #term: ISTerm;
-  #commandKey: string;
+  // An empty key marks a fresh prompt. An undefined key marks a result discarded
+  // during history navigation that still needs prompt-scoped cleanup.
+  #commandKey: string | undefined;
   #activeSuggestionIdx: number;
   #suggestBlob?: SuggestionBlob;
   #shell: Shell;
-  #hideSuggestions: boolean = false;
+  #hiddenBy?: "dismiss" | "history";
   #abortController?: AbortController;
   #runtime?: Promise<SuggestionRuntime>;
   #requestVersion = 0;
@@ -67,12 +80,12 @@ export class SuggestionManager {
   }
 
   async suspend(): Promise<void> {
-    const commandCleared = this.#commandKey.length !== 0 || this.#abortController != null;
+    const commandCleared = this.#commandKey !== "" || this.#abortController != null;
     this.invalidate();
     this.#commandKey = "";
     this.#suggestBlob = undefined;
     this.#activeSuggestionIdx = 0;
-    this.#hideSuggestions = false;
+    this.#hiddenBy = undefined;
     if (commandCleared) {
       try {
         const runtime = await this._getRuntime();
@@ -86,22 +99,23 @@ export class SuggestionManager {
   private async _loadSuggestions(): Promise<boolean> {
     const commandState = this.#term.getCommandState();
     const commandText = commandState.commandText;
-    const commandKey = commandText ? `${this.#term.cwd}\u0000${getCommandCacheKey(commandText, this.#shell)}` : "";
-    if (commandKey.length !== 0 && commandKey === this.#commandKey && !this.#hideSuggestions && !commandState.hasOutput) {
+    const shouldSuggest = !!commandText && !this.#hiddenBy && !commandState.hasOutput;
+    const commandKey = shouldSuggest ? `${this.#term.cwd}\u0000${getCommandCacheKey(commandText, this.#shell)}` : "";
+    if (shouldSuggest && commandKey === this.#commandKey) {
       return false;
     }
     // Aborting is cooperative; the version check also rejects generators that ignore cancellation.
     const ownVersion = ++this.#requestVersion;
     this.#abortController?.abort();
     if (!commandText) {
-      const commandCleared = this.#commandKey.length !== 0;
+      const commandCleared = this.#commandKey !== "" || this.#abortController != null;
       this.#commandKey = "";
       if (commandCleared) {
         const runtime = await this._getRuntime();
         runtime.clearTransientSuggestionState?.();
       }
     }
-    if (!commandText || this.#hideSuggestions || commandState.hasOutput) {
+    if (!shouldSuggest) {
       const changed = this.#suggestBlob != null || this.#activeSuggestionIdx !== 0;
       this.#suggestBlob = undefined;
       this.#activeSuggestionIdx = 0;
@@ -133,137 +147,161 @@ export class SuggestionManager {
     }
   }
 
-  private _renderArgumentDescription(description: string | undefined) {
-    if (!description) return [];
-    return renderBox([truncateText(description, descriptionWidth - borderWidth)], descriptionWidth);
+  private _renderDescription(description: string | undefined, width: number, maxWidth: number, availableLines: number) {
+    if (!description || availableLines < minBoxSize) return { rows: [], width: 0 };
+    const { descriptionHeight, truncateDescriptions } = getConfig();
+    const size = truncateDescriptions
+      ? { width: Math.min(width, maxWidth), height: Math.min(descriptionHeight + borderWidth, availableLines) }
+      : getExpandedBoxSize(description, width, descriptionHeight + borderWidth, maxWidth, availableLines);
+    return {
+      rows: renderBox(truncateMultilineText(description, size.width - borderWidth, size.height - borderWidth), size.width),
+      width: size.width,
+    };
   }
 
-  private _renderDescription(description: string | undefined) {
-    if (!description) return "";
-    return renderBox(truncateMultilineText(description, descriptionWidth - borderWidth, descriptionHeight), descriptionWidth);
-  }
-
-  private _renderSuggestions(suggestions: Suggestion[], activeSuggestionIdx: number) {
+  private _renderSuggestions(suggestions: Suggestion[], activeSuggestionIdx: number, width: number) {
     return renderBox(
       suggestions.map((suggestion, idx) => {
         const suggestionText = `${suggestion.icon} ${suggestion.name}`;
-        const truncatedSuggestion = truncateText(suggestionText, suggestionWidth - 2);
+        const truncatedSuggestion = truncateText(suggestionText, width - borderWidth);
         return idx == activeSuggestionIdx ? chalk.bgHex(getConfig().activeSuggestionBackgroundColor)(truncatedSuggestion) : truncatedSuggestion;
       }),
-      suggestionWidth,
+      width,
     );
   }
 
-  private _calculatePadding(description: string, cursorX: number): { padding: number; swapDescription: boolean } {
+  private _calculatePadding(suggestionPanelWidth: number, descriptionPanelWidth: number, cursorX: number): { padding: number; swapDescription: boolean } {
     const wrappedPadding = cursorX % this.#term.cols;
-    const maxPadding = description.length !== 0 ? this.#term.cols - suggestionWidth - descriptionWidth : this.#term.cols - suggestionWidth;
-    const swapDescription = wrappedPadding > maxPadding && description.length !== 0;
-    const swappedPadding = swapDescription ? Math.max(wrappedPadding - descriptionWidth, 0) : wrappedPadding;
-    const padding = Math.min(Math.min(wrappedPadding, swappedPadding), maxPadding);
+    const maxPadding = this.#term.cols - suggestionPanelWidth - descriptionPanelWidth;
+    const swapDescription = wrappedPadding > maxPadding && descriptionPanelWidth > 0;
+    const swappedPadding = swapDescription ? Math.max(wrappedPadding - descriptionPanelWidth, 0) : wrappedPadding;
+    const padding = Math.min(swappedPadding, maxPadding);
     return { padding, swapDescription };
   }
 
-  private _calculateRowPadding(padding: number, swapDescription: boolean, suggestionContent?: string, descriptionContent?: string): number {
-    if (swapDescription) {
-      return descriptionContent == null ? padding + descriptionWidth : padding;
+  private _getSuggestionPage(suggestions: Suggestion[], availableLines: number) {
+    this.#activeSuggestionIdx = Math.max(0, Math.min(this.#activeSuggestionIdx, suggestions.length - 1));
+    const pageSize = Math.max(1, Math.min(getMaxSuggestions(), availableLines - borderWidth));
+    const pageStart = Math.floor(this.#activeSuggestionIdx / pageSize) * pageSize;
+    const page = suggestions.slice(pageStart, pageStart + pageSize);
+    const activeIndex = this.#activeSuggestionIdx - pageStart;
+    return { page, activeIndex, activeSuggestion: page.at(activeIndex) };
+  }
+
+  private _renderSideBySide(
+    suggestionRows: string[],
+    descriptionRows: string[],
+    suggestionPanelWidth: number,
+    descriptionPanelWidth: number,
+    direction: "above" | "below",
+    cursorX: number,
+  ): ISTermPatch[] {
+    const { swapDescription, padding } = this._calculatePadding(suggestionPanelWidth, descriptionPanelWidth, cursorX);
+    const suggestionPanel = { rows: suggestionRows, width: suggestionPanelWidth };
+    const descriptionPanel = { rows: descriptionRows, width: descriptionPanelWidth };
+    const [left, right] = swapDescription ? [descriptionPanel, suggestionPanel] : [suggestionPanel, descriptionPanel];
+    const maxRows = Math.max(left.rows.length, right.rows.length);
+    const rowAt = (rows: string[], index: number) => rows[direction === "above" ? index - maxRows + rows.length : index];
+    const patches: ISTermPatch[] = [];
+    for (let i = 0; i < maxRows; i++) {
+      const leftRow = rowAt(left.rows, i);
+      const rightRow = rowAt(right.rows, i);
+      patches.push({
+        startX: padding + (leftRow == null ? left.width : 0),
+        length: (leftRow == null ? 0 : left.width) + (rightRow == null ? 0 : right.width),
+        data: (leftRow ?? "") + (rightRow ?? ""),
+      });
     }
-    return suggestionContent == null ? padding + suggestionWidth : padding;
+    return patches;
   }
 
   async exec(): Promise<boolean> {
     return await this._loadSuggestions();
   }
 
-  render(direction: "above" | "below", cursorX: number): ISTermPatch[] {
-    if (!this.#suggestBlob) {
+  render(direction: "above" | "below", cursorX: number, availableLines = getMaxLines(this.#term.cols)): ISTermPatch[] {
+    if (!this.#suggestBlob || this.#term.cols < minBoxSize || availableLines < minBoxSize) {
       return [];
     }
     const { suggestions, argumentDescription } = this.#suggestBlob;
+    const { page, activeIndex, activeSuggestion } = this._getSuggestionPage(suggestions, availableLines);
+    const description = activeSuggestion?.description || argumentDescription;
+    const { descriptionWidth } = getConfig();
+    const stacked = page.length === 0 || isStacked(this.#term.cols);
+    const baseWidth = page.length > 0 ? suggestionWidth : descriptionWidth;
+    const descriptionPanel = this._renderDescription(
+      description,
+      stacked ? Math.max(baseWidth, descriptionWidth) : descriptionWidth,
+      stacked ? this.#term.cols : this.#term.cols - suggestionWidth,
+      availableLines - (stacked && page.length > 0 ? page.length + borderWidth : 0),
+    );
+    const panelWidth = Math.min(stacked ? Math.max(baseWidth, descriptionPanel.width) : baseWidth, this.#term.cols);
+    const suggestionRows = page.length > 0 ? this._renderSuggestions(page, activeIndex, panelWidth) : [];
 
-    const maxSuggestions = getMaxSuggestions();
-    const page = Math.min(Math.floor(this.#activeSuggestionIdx / maxSuggestions) + 1, Math.floor(suggestions.length / maxSuggestions) + 1);
-    const pagedSuggestions = suggestions.filter((_, idx) => idx < page * maxSuggestions && idx >= (page - 1) * maxSuggestions);
-    const activePagedSuggestionIndex = this.#activeSuggestionIdx % maxSuggestions;
-    const activeDescription = pagedSuggestions.at(activePagedSuggestionIndex)?.description || argumentDescription || "";
-    const { swapDescription, padding } = this._calculatePadding(activeDescription, cursorX);
-
-    if (suggestions.length <= this.#activeSuggestionIdx) {
-      this.#activeSuggestionIdx = Math.max(suggestions.length - 1, 0);
+    if (stacked) {
+      const { padding } = this._calculatePadding(panelWidth, 0, cursorX);
+      return [...suggestionRows, ...descriptionPanel.rows].map((data) => ({ startX: padding, length: panelWidth, data }));
     }
-
-    if (pagedSuggestions.length == 0) {
-      if (argumentDescription != null) {
-        return this._renderArgumentDescription(argumentDescription).map((row) => ({ startX: padding, length: descriptionWidth, data: row }));
-      }
-      return [];
-    }
-    const descriptionUI = this._renderDescription(activeDescription);
-    const suggestionUI = this._renderSuggestions(pagedSuggestions, activePagedSuggestionIndex);
-    const ui = [];
-    const maxRows = Math.max(descriptionUI.length, suggestionUI.length);
-    for (let i = 0; i < maxRows; i++) {
-      const [suggestionUIRow, descriptionUIRow] =
-        direction == "above"
-          ? [suggestionUI[i - maxRows + suggestionUI.length], descriptionUI[i - maxRows + descriptionUI.length]]
-          : [suggestionUI[i], descriptionUI[i]];
-
-      const data = swapDescription ? (descriptionUIRow ?? "") + (suggestionUIRow ?? "") : (suggestionUIRow ?? "") + (descriptionUIRow ?? "");
-      const rowPadding = this._calculateRowPadding(padding, swapDescription, suggestionUIRow, descriptionUIRow);
-
-      ui.push({
-        startX: rowPadding,
-        length: (suggestionUIRow == null ? 0 : suggestionWidth) + (descriptionUIRow == null ? 0 : descriptionWidth),
-        data: data,
-      });
-    }
-    return ui;
+    return this._renderSideBySide(suggestionRows, descriptionPanel.rows, panelWidth, descriptionPanel.width, direction, cursorX);
   }
 
-  update(keyPress: KeyPress, allowBindings = true): boolean {
-    const { name, shift, ctrl } = keyPress;
+  private _startHistoryNavigation(): void {
+    if (this.#commandKey !== "" || this.#abortController != null) {
+      this.#commandKey = undefined;
+    }
+    this.invalidate();
+    this.#suggestBlob = undefined;
+    this.#activeSuggestionIdx = 0;
+    this.#hiddenBy = "history";
+  }
+
+  update(keyPress: KeyPress, allowBindings = true): KeyPressAction {
+    const { name, shift, ctrl, meta } = keyPress;
+    const arrow = name === "up" || name === "down";
+    const { bindings, suggestionBoundaryAction } = getConfig();
+    const previous = matchesBinding(keyPress, bindings.previousSuggestion);
+    const next = matchesBinding(keyPress, bindings.nextSuggestion);
     if (name == "return") {
       this.#term.clearCommand(); // clear the current command on enter
     }
 
-    // if suggestions are hidden, keep them hidden until during command navigation
-    if (this.#hideSuggestions) {
-      this.#hideSuggestions = name == "up" || name == "down";
-    }
+    const continuingHistory = this.#hiddenBy === "history" && (previous || next);
+    if (!arrow && !continuingHistory) this.#hiddenBy = undefined;
 
     if (!allowBindings || !this.#suggestBlob) {
-      return false;
+      if (suggestionBoundaryAction === "exit" && arrow && !shift && !ctrl && !meta && this.#hiddenBy !== "history") {
+        this._startHistoryNavigation();
+      }
+      return "forward";
     }
-    const {
-      dismissSuggestions: { key: dismissKey, shift: dismissShift, control: dismissCtrl },
-      acceptSuggestion: { key: acceptKey, shift: acceptShift, control: acceptCtrl },
-      nextSuggestion: { key: nextKey, shift: nextShift, control: nextCtrl },
-      previousSuggestion: { key: prevKey, shift: prevShift, control: prevCtrl },
-    } = getConfig().bindings;
 
-    if (name == dismissKey && shift == !!dismissShift && ctrl == !!dismissCtrl) {
+    if (matchesBinding(keyPress, bindings.dismissSuggestions)) {
       this.#suggestBlob = undefined;
-      this.#hideSuggestions = true;
-    } else if (name == prevKey && shift == !!prevShift && ctrl == !!prevCtrl) {
-      this.#activeSuggestionIdx = Math.max(0, this.#activeSuggestionIdx - 1);
-    } else if (name == nextKey && shift == !!nextShift && ctrl == !!nextCtrl) {
-      this.#activeSuggestionIdx = Math.min(this.#activeSuggestionIdx + 1, (this.#suggestBlob?.suggestions.length ?? 1) - 1);
-    } else if (name == acceptKey && shift == !!acceptShift && ctrl == !!acceptCtrl) {
-      const suggestion = this.#suggestBlob?.suggestions.at(this.#activeSuggestionIdx);
-      if (suggestion == null || this.#suggestBlob?.suggestions.length == 0) {
-        return false;
+      this.#hiddenBy = "dismiss";
+    } else if (previous || next) {
+      let nextIndex = this.#activeSuggestionIdx + (previous ? -1 : 1);
+      const lastIndex = this.#suggestBlob.suggestions.length - 1;
+      if (nextIndex < 0 || nextIndex > lastIndex) {
+        if (suggestionBoundaryAction === "exit") {
+          this._startHistoryNavigation();
+          return "dismissAndForward";
+        }
+        if (suggestionBoundaryAction === "wait" || lastIndex < 0) return "consume";
+        nextIndex = previous ? lastIndex : 0;
       }
-      const action = calculateReplacement(this.#suggestBlob?.activeToken, suggestion);
-      if (action == null) {
-        return false;
-      }
+      if (nextIndex === this.#activeSuggestionIdx) return "consume";
+      this.#activeSuggestionIdx = nextIndex;
+    } else if (matchesBinding(keyPress, bindings.acceptSuggestion)) {
+      const suggestion = this.#suggestBlob.suggestions[this.#activeSuggestionIdx];
+      if (suggestion == null) return "forward";
+      const action = calculateReplacement(this.#suggestBlob.activeToken, suggestion);
+      if (action == null) return "forward";
       this.#term.write(applyReplacement(action));
-    } else if (name == "return" || (name == "c" && ctrl)) {
-      this.#term.clearCommand();
-      return false;
     } else {
-      return false;
+      if (name === "c" && ctrl) this.#term.clearCommand();
+      return "forward";
     }
     log.debug({ msg: "handled keypress", ...keyPress });
-    return true;
+    return "redraw";
   }
 }

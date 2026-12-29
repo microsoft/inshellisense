@@ -126,6 +126,46 @@ const getSuggestionPriority = (suggestion: Fig.Suggestion): number => {
   return suggestion.priority ?? 50;
 };
 
+// How well a name matches the text typed so far: 3 = exact, 2 = prefix, 1 = substring, 0 = fuzzy only.
+const getMatchRelevance = (name: string, partialCmd: string): number => {
+  const haystack = name.toLowerCase();
+  const needle = partialCmd.toLowerCase();
+  if (haystack === needle) return 3;
+  const matchIndex = haystack.indexOf(needle);
+  if (matchIndex === 0) return 2;
+  if (matchIndex > 0) return 1;
+  return 0;
+};
+
+const generatorQueryTerms = new WeakMap<Suggestion, string>();
+
+const isExactMatch = (suggestion: Suggestion, partialCmd: string, token: string | undefined): boolean => {
+  const typed = generatorQueryTerms.get(suggestion) ?? (getPathy(suggestion.type) ? partialCmd : token ?? partialCmd);
+  return suggestion.allNames.some((name) => name === typed);
+};
+
+// Sorts exact matches first, then by priority, then ranks file and folder suggestions within a priority band
+// by match quality, shorter names and alphabetically. Paths only swap places with other paths, so
+// subcommands, options and spec-authored suggestions keep their source order.
+const sortSuggestions = (suggestions: Suggestion[], partialCmd: string | undefined, token: string | undefined): Suggestion[] => {
+  if (!partialCmd) return suggestions.sort((a, b) => b.priority - a.priority);
+  const byExactMatchThenPriority = (a: Suggestion, b: Suggestion) =>
+    Number(isExactMatch(b, partialCmd, token)) - Number(isExactMatch(a, partialCmd, token)) || b.priority - a.priority;
+  const sorted = suggestions.sort(byExactMatchThenPriority);
+  const pathIndexes = sorted.flatMap((s, i) => (getPathy(s.type) ? [i] : []));
+  const rankedPaths = pathIndexes
+    .map((i) => sorted[i])
+    .sort(
+      (a, b) =>
+        byExactMatchThenPriority(a, b) ||
+        getMatchRelevance(b.name, partialCmd) - getMatchRelevance(a.name, partialCmd) ||
+        a.name.length - b.name.length ||
+        a.name.localeCompare(b.name),
+    );
+  pathIndexes.forEach((sortedIndex, rank) => (sorted[sortedIndex] = rankedPaths[rank]));
+  return sorted;
+};
+
 function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string>; type?: Fig.SuggestionType | undefined }>(
   suggestions: T[],
   filterStrategy: FilterStrategy | undefined,
@@ -141,7 +181,7 @@ function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string
         .map((s) => {
           if (s.name == null) return;
           if (s.name instanceof Array) {
-            const matchedName = s.name.find((n) => n.toLowerCase().includes(normalizedPartialCmd));
+            const matchedName = s.name.find((n) => n === partialCmd) ?? s.name.find((n) => n.toLowerCase().includes(normalizedPartialCmd));
             return matchedName != null
               ? {
                   name: matchedName,
@@ -174,7 +214,7 @@ function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string
         .map((s) => {
           if (s.name == null) return;
           if (s.name instanceof Array) {
-            const matchedName = s.name.find((n) => n.toLowerCase().startsWith(normalizedPartialCmd));
+            const matchedName = s.name.find((n) => n === partialCmd) ?? s.name.find((n) => n.toLowerCase().startsWith(normalizedPartialCmd));
             return matchedName != null
               ? {
                   name: matchedName,
@@ -222,17 +262,23 @@ const generatorSuggestions = async (
   signal?.throwIfAborted();
   return (
     await Promise.all(
-      generators.map(async (generator) =>
-        filter<Fig.Suggestion>(
-          (await getGeneratorSuggestions(generator, tokens, activeToken, cwd, debounce, signal)).map((suggestion) => ({
+      generators.map(async (generator) => {
+        const generated = await getGeneratorSuggestions(generator, tokens, activeToken, cwd, debounce, signal);
+        const queryTerm = generator.getQueryTerm == null ? partialCmd : getGeneratorQueryTerm(generator, activeToken);
+        const suggestions = filter<Fig.Suggestion>(
+          generated.map((suggestion) => ({
             ...suggestion,
             priority: suggestion.priority ?? 60,
           })),
           filterStrategy,
-          generator.getQueryTerm == null ? partialCmd : getGeneratorQueryTerm(generator, activeToken),
+          queryTerm,
           undefined,
-        ),
-      ),
+        );
+        if (generator.getQueryTerm != null && queryTerm != null) {
+          suggestions.forEach((suggestion) => generatorQueryTerms.set(suggestion, queryTerm));
+        }
+        return suggestions;
+      }),
     )
   ).flat();
 };
@@ -368,12 +414,7 @@ export const getSubcommandDrivenRecommendation = async (
         removeHiddenSuggestions(
           removeHomeDirectorySuggestion(
             removeAcceptedSuggestions(
-              adjustPathSuggestions(
-                suggestions.sort((a, b) => b.priority - a.priority),
-                partialToken,
-                lastToken,
-                shell,
-              ),
+              adjustPathSuggestions(sortSuggestions(suggestions, partialCmd, partialToken?.token), partialToken, lastToken, shell),
               acceptedTokens,
             ),
             allTokens,
@@ -423,12 +464,7 @@ export const getArgDrivenRecommendation = async (
         removeHiddenSuggestions(
           removeHomeDirectorySuggestion(
             removeAcceptedSuggestions(
-              adjustPathSuggestions(
-                suggestions.sort((a, b) => b.priority - a.priority),
-                partialToken,
-                lastToken,
-                shell,
-              ),
+              adjustPathSuggestions(sortSuggestions(suggestions, partialCmd, partialToken?.token), partialToken, lastToken, shell),
               acceptedTokens,
             ),
             allTokens,

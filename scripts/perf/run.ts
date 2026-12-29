@@ -57,7 +57,7 @@ const runCli = (args: string[]) => {
 };
 
 const main = async () => {
-  await unpackResources();
+  await unpackResources(undefined, process.cwd());
   const shell = os.platform() === "win32" ? Shell.Cmd : Shell.Bash;
   const { initializeRuntime } = await import("../../src/runtime/initialize.js");
   const runtime = await initializeRuntime(shell);
