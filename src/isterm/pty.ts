@@ -22,12 +22,40 @@ interface ICellData extends IBufferCell {
 import { CommandManager, CommandState } from "./commandManager.js";
 import log from "../utils/log.js";
 import { gitBashPath } from "../utils/shell.js";
-import styles from "ansi-styles";
 import * as ansi from "../utils/ansi.js";
 import { Command } from "commander";
 import which from "which";
 import { shellResourcesPath } from "../utils/constants.js";
 import { endTiming, startTiming } from "../utils/performance.js";
+
+const trueColorSequence = (layer: 38 | 48, color: number): string => {
+  const red = (color >> 16) & 0xff;
+  const green = (color >> 8) & 0xff;
+  const blue = color & 0xff;
+  return `\x1b[${layer};2;${red};${green};${blue}m`;
+};
+
+export const getAnsiColors = (cell: IBufferCell | undefined): string => {
+  if (cell == null) return "";
+  let bgAnsi = "";
+  if (cell.isBgDefault()) {
+    bgAnsi = "\x1b[49m";
+  } else if (cell.isBgPalette()) {
+    bgAnsi = `\x1b[48;5;${cell.getBgColor()}m`;
+  } else {
+    bgAnsi = trueColorSequence(48, cell.getBgColor());
+  }
+
+  let fgAnsi = "";
+  if (cell.isFgDefault()) {
+    fgAnsi = "\x1b[39m";
+  } else if (cell.isFgPalette()) {
+    fgAnsi = `\x1b[38;5;${cell.getFgColor()}m`;
+  } else {
+    fgAnsi = trueColorSequence(38, cell.getFgColor());
+  }
+  return bgAnsi + fgAnsi;
+};
 
 const ISTermOnDataEvent = "data";
 const ISTermOnBufferChangeEvent = "bufferChange";
@@ -305,28 +333,6 @@ export class ISTerm implements IPty {
     );
   }
 
-  private _getAnsiColors(cell: ICellData | undefined): string {
-    if (cell == null) return "";
-    let bgAnsi = "";
-    if (cell.isBgDefault()) {
-      bgAnsi = "\x1b[49m";
-    } else if (cell.isBgPalette()) {
-      bgAnsi = `\x1b[48;5;${cell.getBgColor()}m`;
-    } else {
-      bgAnsi = `\x1b[48;5;${styles.hexToAnsi256(cell.getBgColor().toString(16))}m`;
-    }
-
-    let fgAnsi = "";
-    if (cell.isFgDefault()) {
-      fgAnsi = "\x1b[39m";
-    } else if (cell.isFgPalette()) {
-      fgAnsi = `\x1b[38;5;${cell.getFgColor()}m`;
-    } else {
-      fgAnsi = `\x1b[38;5;${styles.hexToAnsi256(cell.getFgColor().toString(16))}m`;
-    }
-    return bgAnsi + fgAnsi;
-  }
-
   private _getBuffer(bufferType: BufferType): IBuffer {
     return bufferType === "normal" ? this.#term.buffer.normal : this.#term.buffer.active;
   }
@@ -359,7 +365,7 @@ export class ISTerm implements IPty {
       const sameColor = this._sameColor(prevCell, cell);
       const sameAccents = this._sameAccent(prevCell, cell);
       if (!sameColor || !sameAccents) ansiLine.push(ansi.resetColor);
-      if (!sameColor) ansiLine.push(this._getAnsiColors(cell));
+      if (!sameColor) ansiLine.push(getAnsiColors(cell));
       if (!sameAccents) ansiLine.push(this._getAnsiAccents(cell));
       const isWide = prevCell?.getWidth() == 2 && cell?.getWidth() == 0;
       ansiLine.push(chars == "" ? (isWide ? "" : ansi.cursorForward()) : chars);
