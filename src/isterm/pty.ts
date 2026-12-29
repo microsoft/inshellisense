@@ -41,6 +41,41 @@ const terminalColorSelectors = [10, 11, 12] as const;
 type BufferType = "active" | "normal";
 type TerminalColorSelector = (typeof terminalColorSelectors)[number];
 
+const TERMINAL_COLOR_QUERY_TIMEOUT = 5_000;
+const MAX_PENDING_COLOR_QUERIES = 64;
+
+// Host terminals may ignore a query entirely. Scope the reply matching window
+// and retain only a bounded number of outstanding requests per selector.
+export class PendingTerminalColorQueries {
+  readonly #pending = new Map<number, number[]>();
+
+  record(selector: TerminalColorSelector, now = performance.now()): void {
+    const pending = this.#unexpired(selector, now);
+    pending.push(now + TERMINAL_COLOR_QUERY_TIMEOUT);
+    if (pending.length > MAX_PENDING_COLOR_QUERIES) pending.shift();
+    this.#pending.set(selector, pending);
+  }
+
+  hasPending(now = performance.now()): boolean {
+    return terminalColorSelectors.some((selector) => this.#unexpired(selector, now).length > 0);
+  }
+
+  consume(selector: number, now = performance.now()): boolean {
+    const pending = this.#unexpired(selector, now);
+    if (pending.length === 0) return false;
+    pending.shift();
+    if (pending.length === 0) this.#pending.delete(selector);
+    return true;
+  }
+
+  #unexpired(selector: number, now: number): number[] {
+    const pending = this.#pending.get(selector) ?? [];
+    while (pending.length > 0 && pending[0] <= now) pending.shift();
+    if (pending.length === 0) this.#pending.delete(selector);
+    return pending;
+  }
+}
+
 export const getTerminalColorQuerySelectors = (initialSelector: TerminalColorSelector, data: string): TerminalColorSelector[] => {
   const querySelectors: TerminalColorSelector[] = [];
   for (const [offset, parameter] of data.split(";").entries()) {
@@ -88,7 +123,7 @@ export class ISTerm implements IPty {
   readonly #shell: Shell;
   #pendingData: string[] = [];
   #pendingCursorPositionReports = 0;
-  readonly #pendingTerminalColorReports = new Map<number, number>();
+  readonly #pendingTerminalColorReports = new PendingTerminalColorQueries();
 
   constructor({ shell, cols, rows, env, shellTarget, shellArgs, underTest, login }: ISTermOptions & { shellTarget: string }) {
     this.#pty = pty.spawn(shellTarget, shellArgs ?? [], {
@@ -120,7 +155,7 @@ export class ISTerm implements IPty {
     for (const selector of terminalColorSelectors) {
       this.#term.parser.registerOscHandler(selector, (data) => {
         for (const querySelector of getTerminalColorQuerySelectors(selector, data)) {
-          this.#pendingTerminalColorReports.set(querySelector, (this.#pendingTerminalColorReports.get(querySelector) ?? 0) + 1);
+          this.#pendingTerminalColorReports.record(querySelector);
         }
         return false;
       });
@@ -271,15 +306,12 @@ export class ISTerm implements IPty {
     return true;
   }
 
+  hasPendingTerminalColorQuery(): boolean {
+    return this.#pendingTerminalColorReports.hasPending();
+  }
+
   consumeTerminalColorQuery(selector: number): boolean {
-    const pending = this.#pendingTerminalColorReports.get(selector) ?? 0;
-    if (pending === 0) return false;
-    if (pending === 1) {
-      this.#pendingTerminalColorReports.delete(selector);
-    } else {
-      this.#pendingTerminalColorReports.set(selector, pending - 1);
-    }
-    return true;
+    return this.#pendingTerminalColorReports.consume(selector);
   }
 
   isAlternateBuffer(): boolean {

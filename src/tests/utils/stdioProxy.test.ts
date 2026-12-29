@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { disableWin32InputMode, enableWin32InputMode, index } from "../../utils/ansi.js";
 import { StdioProxy } from "../../ui/stdioProxy.js";
 
-const createRouter = () => {
+const createRouter = (hasPendingTerminalColorQuery = () => false) => {
   const responses: string[] = [];
   const colorResponses: Array<[number, string]> = [];
   const keypresses: string[] = [];
@@ -14,6 +14,7 @@ const createRouter = () => {
   const proxy = new StdioProxy({
     onCursorPositionReport: (data) => responses.push(data),
     onTerminalColorReport: (selector, data) => colorResponses.push([selector, data]),
+    hasPendingTerminalColorQuery,
     onWin32InputMode: (enabled) => toggles.push(enabled),
   });
   proxy.onKeypress((_value, key) => keypresses.push(key.sequence));
@@ -174,6 +175,235 @@ test("handles terminal color reports split across chunks", () => {
 
   expect(colorResponses).toEqual([[12, "\u001B]12;rgb:aaaa/bbbb/cccc\u001B\\"]]);
   expect(keypresses).toEqual([]);
+});
+
+test.each([
+  ["\u001B]10;rgb:f/00/abc\u0007", 10],
+  ["\u001B]11;rgb:FFFF/aBcD/1234\u001B\\", 11],
+  ["\u001B]12;rgb:0/1/2\u001B\\", 12],
+] as const)("handles every byte boundary in color report %j", (response, selector) => {
+  const bytes = Buffer.from(response);
+  for (let split = 1; split < bytes.length; split++) {
+    for (const raw of [false, true]) {
+      const { colorResponses, keypresses, proxy } = createRouter(() => true);
+      const forwarded: string[] = [];
+      const forward = raw ? (data: string) => forwarded.push(data) : undefined;
+      try {
+        proxy.handleInput(bytes.subarray(0, split), forward);
+        proxy.handleInput(bytes.subarray(split), forward);
+
+        expect({ split, raw, colorResponses, keypresses, forwarded }).toEqual({
+          split,
+          raw,
+          colorResponses: [[selector, response]],
+          keypresses: [],
+          forwarded: [],
+        });
+      } finally {
+        proxy.dispose();
+      }
+    }
+  }
+});
+
+test("handles a color report received one byte at a time", () => {
+  const { colorResponses, keypresses, proxy } = createRouter(() => true);
+  const response = "\u001B]12;rgb:aaaa/bbbb/cccc\u001B\\";
+  try {
+    for (const byte of Buffer.from(response)) proxy.handleInput(Buffer.from([byte]));
+    expect(colorResponses).toEqual([[12, response]]);
+    expect(keypresses).toEqual([]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test("preserves the order of keys and mixed terminal replies", () => {
+  const routed: string[] = [];
+  const proxy = new StdioProxy({
+    onCursorPositionReport: (data) => routed.push(data),
+    onTerminalColorReport: (_selector, data) => routed.push(data),
+  });
+  proxy.onKeypress((_value, key) => routed.push(key.sequence));
+  const color = "\u001B]11;rgb:2828/2828/2828\u001B\\";
+  const cursor = "\u001B[42;1R";
+  try {
+    proxy.handleInput(`a${color}b${cursor}c`);
+    expect(routed).toEqual(["a", color, "b", cursor, "c"]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test.each([false, true])("emits an earlier standalone Escape before a color reply (pending=%s)", async (hasPending) => {
+  const routed: string[] = [];
+  const proxy = new StdioProxy({
+    hasPendingTerminalColorQuery: () => hasPending,
+    onTerminalColorReport: (_selector, data) => routed.push(data),
+  });
+  proxy.onKeypress((_value, key) => routed.push(key.sequence));
+  const response = "\u001B]11;rgb:0/1/2\u0007";
+  try {
+    proxy.handleInput("\u001B");
+    proxy.handleInput(response);
+    expect(routed).toEqual(["\u001B", response]);
+    await delay(125);
+    expect(routed).toEqual(["\u001B", response]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test("preserves raw input order, including an incomplete earlier readline key", () => {
+  const routed: string[] = [];
+  const proxy = new StdioProxy({
+    onCursorPositionReport: (data) => routed.push(data),
+    onTerminalColorReport: (_selector, data) => routed.push(data),
+  });
+  const color = "\u001B]11;rgb:2828/2828/2828\u001B\\";
+  const cursor = "\u001B[42;1R";
+  try {
+    proxy.handleInput("\u001B");
+    proxy.handleInput(`[A${color}b${cursor}c`, (data) => routed.push(data));
+    expect(routed).toEqual(["\u001B[A", color, "b", cursor, "c"]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test("does not delay Alt+] when no color query is pending", () => {
+  const { colorResponses, keypresses, proxy } = createRouter();
+  const forwarded: string[] = [];
+  try {
+    proxy.handleInput("\u001B]");
+    proxy.handleInput("\u001B]", (data) => forwarded.push(data));
+    expect(keypresses).toEqual(["\u001B]"]);
+    expect(forwarded).toEqual(["\u001B]"]);
+    expect(colorResponses).toEqual([]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test("releases ambiguous Alt+] after the report prefix timeout", async () => {
+  const { colorResponses, keypresses, proxy } = createRouter(() => true);
+  try {
+    proxy.handleInput("\u001B]");
+    expect(keypresses).toEqual([]);
+    await delay(125);
+    expect(keypresses).toEqual(["\u001B]"]);
+    proxy.handleInput("a");
+    expect(keypresses).toEqual(["\u001B]", "a"]);
+    expect(colorResponses).toEqual([]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test("releases standalone Escape while an unsupported color query is pending", async () => {
+  const { colorResponses, keypresses, proxy } = createRouter(() => true);
+  const forwarded: string[] = [];
+  try {
+    proxy.handleInput("\u001B");
+    await delay(150);
+    expect(keypresses).toEqual(["\u001B"]);
+
+    proxy.handleInput("\u001B", (data) => forwarded.push(data));
+    expect(forwarded).toEqual([]);
+    await delay(125);
+    expect(forwarded).toEqual(["\u001B"]);
+    expect(colorResponses).toEqual([]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test("an expired ambiguous Escape has the same keypress shape as readline's Escape", async () => {
+  const ordinary = new StdioProxy();
+  const pending = new StdioProxy({ hasPendingTerminalColorQuery: () => true });
+  const ordinaryKeys: unknown[] = [];
+  const pendingKeys: unknown[] = [];
+  ordinary.onKeypress((...event) => ordinaryKeys.push(event));
+  pending.onKeypress((...event) => pendingKeys.push(event));
+  try {
+    ordinary.handleInput("\u001B");
+    pending.handleInput("\u001B");
+    await delay(125);
+    expect(ordinaryKeys).toHaveLength(1);
+    expect(pendingKeys).toEqual(ordinaryKeys);
+  } finally {
+    ordinary.dispose();
+    pending.dispose();
+  }
+});
+
+test("normal key sequences still complete immediately while a color query is pending", () => {
+  const { colorResponses, keypresses, proxy } = createRouter(() => true);
+  try {
+    proxy.handleInput("\u001B");
+    proxy.handleInput("[A");
+    proxy.handleInput("\u001B");
+    proxy.handleInput("a");
+    expect(keypresses).toEqual(["\u001B[A", "\u001Ba"]);
+    expect(colorResponses).toEqual([]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test.each([
+  "\u001B]11;not-a-color\u0007",
+  "\u001B]11;rgb:1/2/34567\u0007",
+  "\u001B]11;rgb:1//3\u001B\\",
+  "\u001B]11;rgb:1/2/3;extra\u0007",
+  "\u001B]11;rgb:1/2/3\n",
+])("forwards malformed color report %j verbatim on the raw route", (input) => {
+  const { colorResponses, keypresses, proxy } = createRouter(() => true);
+  const forwarded: string[] = [];
+  try {
+    proxy.handleInput(input, (data) => forwarded.push(data));
+    expect(forwarded).toEqual([input]);
+    expect(colorResponses).toEqual([]);
+    expect(keypresses).toEqual([]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test("does not buffer an unbounded malformed color reply", () => {
+  const { colorResponses, proxy } = createRouter(() => true);
+  const forwarded: string[] = [];
+  const forward = (data: string) => forwarded.push(data);
+  try {
+    const prefix = "\u001B]11;rgb:";
+    const payload = "a".repeat(10_000);
+    proxy.handleInput(prefix, forward);
+    expect(forwarded).toEqual([]);
+    proxy.handleInput(payload, forward);
+    expect(forwarded).toEqual([prefix + payload]);
+    expect(colorResponses).toEqual([]);
+  } finally {
+    proxy.dispose();
+  }
+});
+
+test("releases incomplete reports and allows the next valid reply", async () => {
+  const { colorResponses, proxy } = createRouter(() => true);
+  const forwarded: string[] = [];
+  const forward = (data: string) => forwarded.push(data);
+  try {
+    const prefix = "\u001B]11;rgb:aaaa/";
+    proxy.handleInput(prefix, forward);
+    expect(forwarded).toEqual([]);
+    await delay(125);
+    expect(forwarded).toEqual([prefix]);
+    const response = "\u001B]10;rgb:0/1/2\u0007";
+    proxy.handleInput(response, forward);
+    expect(colorResponses).toEqual([[10, response]]);
+    expect(forwarded).toEqual([prefix]);
+  } finally {
+    proxy.dispose();
+  }
 });
 
 test("keeps regular input after a terminal color report", () => {

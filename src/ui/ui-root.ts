@@ -36,6 +36,7 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
         term.write(data);
       }
     },
+    hasPendingTerminalColorQuery: () => term.hasPendingTerminalColorQuery(),
     onTerminalColorReport: (selector, data) => {
       if (term.consumeTerminalColorQuery(selector)) {
         term.write(data);
