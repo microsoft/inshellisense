@@ -31,7 +31,54 @@ import { endTiming, startTiming } from "../utils/performance.js";
 
 const ISTermOnDataEvent = "data";
 const ISTermOnBufferChangeEvent = "bufferChange";
+const terminalColorSelectors = [10, 11, 12] as const;
 type BufferType = "active" | "normal";
+type TerminalColorSelector = (typeof terminalColorSelectors)[number];
+
+const TERMINAL_COLOR_QUERY_TIMEOUT = 5_000;
+const MAX_PENDING_COLOR_QUERIES = 64;
+
+// Host terminals may ignore a query entirely. Scope the reply matching window
+// and retain only a bounded number of outstanding requests per selector.
+export class PendingTerminalColorQueries {
+  readonly #pending = new Map<number, number[]>();
+
+  record(selector: TerminalColorSelector, now = performance.now()): void {
+    const pending = this.#unexpired(selector, now);
+    pending.push(now + TERMINAL_COLOR_QUERY_TIMEOUT);
+    if (pending.length > MAX_PENDING_COLOR_QUERIES) pending.shift();
+    this.#pending.set(selector, pending);
+  }
+
+  hasPending(now = performance.now()): boolean {
+    return terminalColorSelectors.some((selector) => this.#unexpired(selector, now).length > 0);
+  }
+
+  consume(selector: number, now = performance.now()): boolean {
+    const pending = this.#unexpired(selector, now);
+    if (pending.length === 0) return false;
+    pending.shift();
+    if (pending.length === 0) this.#pending.delete(selector);
+    return true;
+  }
+
+  #unexpired(selector: number, now: number): number[] {
+    const pending = this.#pending.get(selector) ?? [];
+    while (pending.length > 0 && pending[0] <= now) pending.shift();
+    if (pending.length === 0) this.#pending.delete(selector);
+    return pending;
+  }
+}
+
+export const getTerminalColorQuerySelectors = (initialSelector: TerminalColorSelector, data: string): TerminalColorSelector[] => {
+  const querySelectors: TerminalColorSelector[] = [];
+  for (const [offset, parameter] of data.split(";").entries()) {
+    const selector = initialSelector + offset;
+    if (selector > 12) break;
+    if (parameter === "?") querySelectors.push(selector as TerminalColorSelector);
+  }
+  return querySelectors;
+};
 
 type ISTermOptions = {
   env?: { [key: string]: string | undefined };
@@ -70,6 +117,7 @@ export class ISTerm implements IPty {
   readonly #shell: Shell;
   #pendingData: string[] = [];
   #pendingCursorPositionReports = 0;
+  readonly #pendingTerminalColorReports = new PendingTerminalColorQueries();
 
   constructor({ shell, cols, rows, env, shellTarget, shellArgs, underTest, login }: ISTermOptions & { shellTarget: string }) {
     this.#pty = pty.spawn(shellTarget, shellArgs ?? [], {
@@ -98,6 +146,14 @@ export class ISTerm implements IPty {
       if (params.at(0) === 6) this.#pendingCursorPositionReports += 1;
       return false;
     });
+    for (const selector of terminalColorSelectors) {
+      this.#term.parser.registerOscHandler(selector, (data) => {
+        for (const querySelector of getTerminalColorQuerySelectors(selector, data)) {
+          this.#pendingTerminalColorReports.record(querySelector);
+        }
+        return false;
+      });
+    }
 
     this.#ptyEmitter = new EventEmitter();
     this.#term.parser.registerOscHandler(IsTermOscPs, (data) => this._handleIsSequence(data));
@@ -242,6 +298,14 @@ export class ISTerm implements IPty {
     if (this.#pendingCursorPositionReports === 0) return false;
     this.#pendingCursorPositionReports -= 1;
     return true;
+  }
+
+  hasPendingTerminalColorQuery(): boolean {
+    return this.#pendingTerminalColorReports.hasPending();
+  }
+
+  consumeTerminalColorQuery(selector: number): boolean {
+    return this.#pendingTerminalColorReports.consume(selector);
   }
 
   isAlternateBuffer(): boolean {

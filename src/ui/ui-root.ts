@@ -36,6 +36,12 @@ export const render = async (program: Command, shell: Shell, underTest: boolean,
         term.write(data);
       }
     },
+    hasPendingTerminalColorQuery: () => term.hasPendingTerminalColorQuery(),
+    onTerminalColorReport: (selector, data) => {
+      if (term.consumeTerminalColorQuery(selector)) {
+        term.write(data);
+      }
+    },
   });
   const forwardInput = (data: string) => term.write(normalizeBackspace(data, shell));
   const handleInput = (data: Buffer | string) => stdio.handleInput(data, term.isAlternateBuffer() ? forwardInput : undefined);
